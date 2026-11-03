@@ -401,6 +401,11 @@ const cardDueFor = (dateStr, acct, sameMonth) => {
   const last = new Date(y, m + 1, 0).getDate();
   return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(Math.min(day, last)).padStart(2, "0");
 };
+const withDay = (ymd, day) => {
+  const [y, m] = ymd.split("-").map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(Math.min(parseInt(day) || 1, last)).padStart(2, "0");
+};
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const STORE_KEY = "financas_app_data";
 const DD = {
@@ -1788,11 +1793,33 @@ function App() {
     setModal(null);
   };
   const updateAccount = (id, d) => {
+    const old = accounts.find(a => a.id === id);
     setAccounts(p => p.map(a => a.id === id ? {
       ...a,
       ...d
     } : a));
     setModal(null);
+    const newDay = parseInt(d.dueDay) || 0;
+    if (old && old.type === "card" && newDay) {
+      const curM = td().substring(0, 7);
+      const isTarget = t => t.accountId === id && (t.type === "expense" || t.type === "income") && (t.isRecurring
+        ? !(t.endDate && t.endDate.substring(0, 7) < curM) && withDay(t.dueDate || t.date, newDay) !== t.dueDate
+        : !t.paid && t.dueDate && t.dueDate.substring(0, 7) >= curM && withDay(t.dueDate, newDay) !== t.dueDate);
+      const n = txs.filter(isTarget).length;
+      if (n > 0 && confirm("Atualizar o vencimento para o dia " + newDay + " em " + n + " lançamento" + (n > 1 ? "s" : "") + " deste cartão?\n(recorrentes e compras/parcelas ainda não pagas a partir deste mês)")) {
+        setTxs(p => p.map(t => {
+          if (!isTarget(t)) return t;
+          if (!t.isRecurring) return { ...t, dueDate: withDay(t.dueDate, newDay) };
+          const u = { ...t, dueDate: withDay(t.dueDate || t.date, newDay) };
+          if (t.monthOverrides) {
+            const mo = {};
+            Object.entries(t.monthOverrides).forEach(([k, v]) => { mo[k] = k >= curM && v.dueDate ? { ...v, dueDate: withDay(v.dueDate, newDay) } : v; });
+            u.monthOverrides = mo;
+          }
+          return u;
+        }));
+      }
+    }
   };
   const deleteAccount = id => {
     if (!confirm("Excluir conta e todas transações?")) return;
@@ -2018,8 +2045,8 @@ function App() {
             ...orig,
             ...clean,
             id: uid(),
-            date: mKey + "-" + dayPart,
-            dueDate: orig.dueDate ? mKey + "-" + dueDayPart : undefined,
+            date: withDay(mKey + "-01", clean.date ? clean.date.split("-")[2] : dayPart),
+            dueDate: clean.dueDate ? withDay(clean.dueDate, clean.dueDate.split("-")[2]) : orig.dueDate ? withDay(mKey + "-01", dueDayPart) : undefined,
             endDate: undefined,
             excludedMonths: undefined,
             paidMonths: undefined,
@@ -2040,7 +2067,17 @@ function App() {
           }
           return [...updated, newTx].sort((a, b) => a.date.localeCompare(b.date));
         }
-        // "all" falls through to normal edit
+        // "all": keep the original start month, only change the day
+        if (recurScope === "all") {
+          if (clean.date) clean.date = patchData.date = withDay(orig.date, clean.date.split("-")[2]);
+          if (clean.dueDate) clean.dueDate = patchData.dueDate = withDay(orig.dueDate || orig.date, clean.dueDate.split("-")[2]);
+          // Remove day overrides from monthly edits so the new day applies to every month
+          if (orig.monthOverrides) {
+            const mo = {};
+            Object.entries(orig.monthOverrides).forEach(([k, v]) => { const { date, dueDate, ...rest } = v; if (Object.keys(rest).length) mo[k] = rest; });
+            patchData.monthOverrides = mo;
+          }
+        }
       }
       // Installment scope handling
       if (orig.groupId && recurScope) {
