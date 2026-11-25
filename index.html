@@ -2100,7 +2100,11 @@ function App() {
               if (editFields[k] !== undefined) mf[k] = editFields[k];
             });
             if (editFields.instUnitAmount !== undefined) mf.instUnitAmount = editFields.instUnitAmount;
-            if (editFields.accountId) mf.fromAccountId = editFields.accountId;
+            if (editFields.accountId) {
+              // Edited from the receiving account: the account is the destination of the origin transfer
+              if (orig.type === "transfer_in") mf.toAccountId = editFields.accountId;
+              else mf.fromAccountId = editFields.accountId;
+            }
             updated = updated.map(t => t.id === mirror.id ? {
               ...t,
               ...mf
@@ -2114,6 +2118,13 @@ function App() {
           if (clean[k] !== undefined) groupFields[k] = clean[k];
         });
         if (clean.amount !== undefined) groupFields.instUnitAmount = clean.amount;
+        // Edited from the receiving account (transfer_in): the account in the form is the destination,
+        // so it must not overwrite the origin account of the outgoing installments
+        let destAcct = null;
+        if (orig.type === "transfer_in") {
+          destAcct = groupFields.accountId || null;
+          delete groupFields.accountId;
+        }
         // Calculate date offset: if user changed month, shift all installments
         const newDateDay = clean.date ? clean.date.split("-")[2] : null;
         const newDueDay = clean.dueDate ? clean.dueDate.split("-")[2] : null;
@@ -2141,7 +2152,7 @@ function App() {
           let updated = p.map(t => {
             // Main transactions (not mirrors)
             if (t.groupId === orig.groupId && t.instNum >= orig.instNum && !t._mirrorOf && t.type !== "transfer_in") {
-              const patched = { ...t, ...groupFields };
+              const patched = { ...t, ...groupFields, ...(destAcct && t.type === "transfer" ? { toAccountId: destAcct } : {}) };
               if (newDateDay) patched.date = shiftDate(t.date, dateMonthOffset, newDateDay);
               if (newDueDay) patched.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
               return patched;
@@ -2155,6 +2166,7 @@ function App() {
                 if (groupFields.amount !== undefined) mf.amount = groupFields.amount;
                 if (groupFields.instUnitAmount !== undefined) mf.instUnitAmount = groupFields.instUnitAmount;
                 if (groupFields.accountId) mf.fromAccountId = groupFields.accountId;
+                if (destAcct) mf.accountId = destAcct;
                 if (newDateDay) mf.date = shiftDate(t.date, dateMonthOffset, newDateDay);
                 if (newDueDay) mf.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
                 return { ...t, ...mf };
@@ -2167,6 +2179,7 @@ function App() {
               if (groupFields.amount !== undefined) mf.amount = groupFields.amount;
               if (groupFields.instUnitAmount !== undefined) mf.instUnitAmount = groupFields.instUnitAmount;
               if (groupFields.accountId) mf.fromAccountId = groupFields.accountId;
+                if (destAcct) mf.accountId = destAcct;
               if (newDateDay) mf.date = shiftDate(t.date, dateMonthOffset, newDateDay);
               if (newDueDay) mf.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
               return { ...t, ...mf };
@@ -2179,7 +2192,7 @@ function App() {
           let updated = p.map(t => {
             // Main transactions (not mirrors)
             if (t.groupId === orig.groupId && !t._mirrorOf && t.type !== "transfer_in") {
-              const patched = { ...t, ...groupFields };
+              const patched = { ...t, ...groupFields, ...(destAcct && t.type === "transfer" ? { toAccountId: destAcct } : {}) };
               if (newDateDay) patched.date = shiftDate(t.date, dateMonthOffset, newDateDay);
               if (newDueDay) patched.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
               return patched;
@@ -2193,6 +2206,7 @@ function App() {
                 if (groupFields.amount !== undefined) mf.amount = groupFields.amount;
                 if (groupFields.instUnitAmount !== undefined) mf.instUnitAmount = groupFields.instUnitAmount;
                 if (groupFields.accountId) mf.fromAccountId = groupFields.accountId;
+                if (destAcct) mf.accountId = destAcct;
                 if (newDateDay) mf.date = shiftDate(t.date, dateMonthOffset, newDateDay);
                 if (newDueDay) mf.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
                 return { ...t, ...mf };
@@ -2205,6 +2219,7 @@ function App() {
               if (groupFields.amount !== undefined) mf.amount = groupFields.amount;
               if (groupFields.instUnitAmount !== undefined) mf.instUnitAmount = groupFields.instUnitAmount;
               if (groupFields.accountId) mf.fromAccountId = groupFields.accountId;
+                if (destAcct) mf.accountId = destAcct;
               if (newDateDay) mf.date = shiftDate(t.date, dateMonthOffset, newDateDay);
               if (newDueDay) mf.dueDate = shiftDate(t.dueDate, dueMonthOffset, newDueDay);
               return { ...t, ...mf };
