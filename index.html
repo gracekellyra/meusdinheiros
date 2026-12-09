@@ -1691,6 +1691,7 @@ function App() {
 
   const [dashCatDetail, setDashCatDetail] = useState(null);
   const [dashSubOpen, setDashSubOpen] = useState(null);
+  const [listFilterOpen, setListFilterOpen] = useState(false);
   const [dashAcctFilter, setDashAcctFilter] = useState([]);
 
   /* Botão voltar do celular/navegador: cada camada aberta (tela, busca, janela) ocupa uma entrada no histórico */
@@ -3224,7 +3225,7 @@ function App() {
     selIds.forEach(id => {
       getMonthTxs(id).forEach(t => { if (t.type === "expense") items.push({ ...t, _acct: id }); });
     });
-    items.sort((a, b) => b.date.localeCompare(a.date) || b.amount - a.amount);
+    items.sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
     const total = items.reduce((s, t) => s + t.amount, 0);
     const paidOf = t => t._virtual && t.isRecurring ? t._recurPaid : t.paid;
     const pending = items.filter(t => !paidOf(t)).reduce((s, t) => s + t.amount, 0);
@@ -3259,7 +3260,22 @@ function App() {
           !isCurrentMonth && h("button", { style: { ...ST.navBtn, background: C.blue, color: "#fff", borderRadius: 6, padding: "2px 6px", fontSize: 10, fontWeight: 700 }, onClick: goToday }, "Hoje")
         ),
         // filters
-        h("div", { style: { padding: "0 16px", display: "flex", flexDirection: "column", gap: 6 } },
+        h("div", { style: { padding: "0 16px" } },
+          h("button", {
+            style: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "9px 12px", background: C.card, border: "1px solid " + C.cardBorder, borderRadius: 10, cursor: "pointer", color: C.text, fontSize: 13, textAlign: "left" },
+            onClick: () => setListFilterOpen(o => !o)
+          },
+            h("span", { style: { fontWeight: 600, flexShrink: 0 } }, "Contas e cartões:"),
+            h("span", { style: { flex: 1, minWidth: 0, color: C.textSec, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+              allOn ? "Todas (" + allAccts.length + ")"
+                : selIds.length === 0 ? "Nenhuma"
+                : selIds.length <= 2 ? allAccts.filter(a => selIds.includes(a.id)).map(a => a.name).join(", ")
+                : selIds.length + " de " + allAccts.length
+            ),
+            h("span", { style: { color: C.textSec, fontSize: 10, transition: "transform .2s", transform: listFilterOpen ? "rotate(180deg)" : "none" } }, "▼")
+          )
+        ),
+        listFilterOpen && h("div", { style: { padding: "8px 16px 0", display: "flex", flexDirection: "column", gap: 6 } },
           h("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
             chip(allOn, C.blue, "Todas", () => setListAccts(allOn ? [] : validIds), "all"),
             chip(false, C.blue, "Só contas", () => setListAccts(banks.map(a => a.id)), "onlyb"),
@@ -3296,6 +3312,14 @@ function App() {
             const acct = accounts.find(a => a.id === t._acct);
             const isPaid = paidOf(t);
             return h("div", { key: t.id + "-" + i, style: { ...ST.txItem, cursor: "pointer", opacity: isPaid ? 0.6 : 1 }, onClick: () => { setSelAcctId(t._acct); setFocusTx(t.id); pushView("detail"); } },
+              h("button", {
+                title: isPaid ? "Desmarcar como paga" : "Marcar como paga",
+                style: { width: 22, height: 22, borderRadius: 6, border: "2px solid " + (isPaid ? C.green : C.checkBrd), background: isPaid ? C.paidBg : "transparent", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0, color: C.green, padding: 0 },
+                onClick: e => {
+                  e.stopPropagation();
+                  if (t._virtual && t.isRecurring) toggleRecurPaid(t.id, mKey); else togglePaid(t.id);
+                }
+              }, isPaid && h(IcoCheck, null)),
               h("div", { style: { width: 4, alignSelf: "stretch", borderRadius: 2, background: acct ? acct.color : C.red, flexShrink: 0 } }),
               h("div", { style: { flex: 1, minWidth: 0 } },
                 h("div", { style: { fontSize: 13, fontWeight: 500, color: C.text, display: "flex", alignItems: "center", gap: 5, overflow: "hidden" } },
