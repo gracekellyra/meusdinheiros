@@ -373,8 +373,13 @@ const CAT_TREE = {
 };
 const CAT_KEYS = Object.keys(CAT_TREE);
 const MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
-const ACCT_COLORS = ["#6366f1", "#2563eb", "#0891b2", "#16a34a", "#d97706", "#eab308", "#dc2626", "#db2777", "#7c3aed", "#059669", "#ea580c"];
-const PROF_COLORS = ["#6366f1", "#2563eb", "#0891b2", "#16a34a", "#d97706", "#eab308", "#dc2626", "#db2777", "#7c3aed", "#059669", "#ea580c"];
+const COLOR_NAMES = {
+  "#1e3a8a": "Azul escuro", "#0ea5e9": "Azul claro", "#10b981": "Esmeralda", "#15803d": "Verde",
+  "#fde047": "Amarelo brilhante", "#eab308": "Amarelo", "#ea580c": "Laranja", "#dc2626": "Vermelho",
+  "#881337": "Vinho", "#db2777": "Rosa", "#c084fc": "Lilás", "#7c3aed": "Roxo", "#78350f": "Marrom", "#64748b": "Cinza"
+};
+const ACCT_COLORS = Object.keys(COLOR_NAMES);
+const PROF_COLORS = ACCT_COLORS;
 const fmt = v => {
   try {
     const rounded = Math.round(v * 100) / 100;
@@ -414,10 +419,53 @@ const DD = {
   txs: [],
   curProfileId: null
 };
+/* Troca as cores da paleta antiga pelas novas (sem repetir cor entre contas/cartões, nem entre perfis) */
+const OLD_COLOR_MAP = {
+  // cor antiga: substitutas em ordem de preferência (a primeira livre é usada)
+  "#6366f1": ["#1e3a8a", "#c084fc", "#0ea5e9", "#7c3aed", "#64748b"], // Índigo
+  "#2563eb": ["#1e3a8a", "#0ea5e9", "#c084fc", "#64748b"],            // Azul
+  "#0891b2": ["#0ea5e9", "#10b981", "#1e3a8a", "#64748b"],            // Ciano
+  "#d97706": ["#ea580c", "#eab308", "#78350f", "#fde047"], // Âmbar
+  "#16a34a": ["#15803d", "#10b981"],                       // Verde
+  "#059669": ["#10b981", "#15803d"]                        // Esmeralda
+};
+function migrateColors(d) {
+  let changed = false;
+  const fix = list => {
+    if (!Array.isArray(list)) return list;
+    const out = list.map(x => ({ ...x }));
+    const used = out.map(x => x.color).filter(c => ACCT_COLORS.includes(c));
+    const todo = out.filter(x => x.color && !ACCT_COLORS.includes(x.color));
+    if (!todo.length) return list;
+    changed = true;
+    const prefs = x => OLD_COLOR_MAP[x.color.toLowerCase()] || [];
+    // rodada por rodada: todos tentam a 1ª opção, depois a 2ª, e assim por diante
+    const maxLen = Math.max(...todo.map(x => prefs(x).length), 0);
+    const done = new Set();
+    for (let r = 0; r < maxLen; r++) {
+      todo.forEach(x => {
+        if (done.has(x)) return;
+        const c = prefs(x)[r];
+        if (c && !used.includes(c)) { used.push(c); done.add(x); x._new = c; }
+      });
+    }
+    todo.forEach(x => {
+      if (!done.has(x)) { const c = ["#64748b", "#c084fc", "#881337", "#78350f", ...ACCT_COLORS].find(k => !used.includes(k)) || prefs(x)[0] || ACCT_COLORS[0]; used.push(c); x._new = c; }
+      x.color = x._new; delete x._new;
+    });
+    return out;
+  };
+  const out = { ...d, profiles: fix(d.profiles), accounts: fix(d.accounts) };
+  return { data: out, changed };
+}
 function loadAll() {
   try {
     const r = localStorage.getItem(STORE_KEY);
-    if (r) return JSON.parse(r);
+    if (r) {
+      const { data, changed } = migrateColors(JSON.parse(r));
+      if (changed) { try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) {} }
+      return data;
+    }
   } catch (e) {}
   return DD;
 }
@@ -1816,7 +1864,7 @@ function App() {
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       const json = await decryptData(buf, pwd);
-      const data = JSON.parse(json);
+      const data = migrateColors(JSON.parse(json)).data;
       if (!data.profiles || !data.accounts || !data.txs) {
         alert("Arquivo inválido.");
         e.target.value = "";
@@ -3745,7 +3793,7 @@ function App() {
       maxWidth: "45%"
     },
     onClick: () => setProfMenuOpen(!profMenuOpen)
-  }, /*#__PURE__*/h(IcoUser, null), " ", activeProfile.name), /*#__PURE__*/h("div", {
+  }, h("span", { style: { display: "flex", flexShrink: 0 } }, h(IcoUser, null)), h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } }, activeProfile.name)), /*#__PURE__*/h("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -3768,25 +3816,19 @@ function App() {
   }, /*#__PURE__*/h(IcoChevL, null)), /*#__PURE__*/h("span", {
     style: {
       ...ST.monthLbl,
+      minWidth: 68,
       cursor: "pointer"
     },
     onClick: goToday
   }, MONTHS[month.m].slice(0, 3), " ", month.y), /*#__PURE__*/h("button", {
     style: ST.navBtn,
     onClick: () => navMonth(1)
-  }, /*#__PURE__*/h(IcoChevR, null)), !isCurrentMonth && /*#__PURE__*/h("button", {
-    style: {
-      ...ST.navBtn,
-      background: C.blue,
-      color: "#fff",
-      borderRadius: 6,
-      padding: "2px 6px",
-      fontSize: 10,
-      fontWeight: 700,
-      marginLeft: 2
-    },
+  }, /*#__PURE__*/h(IcoChevR, null)))), !isCurrentMonth && h("div", {
+    style: { display: "flex", justifyContent: "center", padding: "0 16px 8px" }
+  }, h("button", {
+    style: { ...ST.toggleBtn, ...ST.toggleActive },
     onClick: goToday
-  }, "Hoje"))), isCurrentMonth && /*#__PURE__*/h("div", {
+  }, "\u21A9 Voltar para hoje")), isCurrentMonth && /*#__PURE__*/h("div", {
     style: {
       display: "flex",
       justifyContent: "center",
@@ -5313,6 +5355,32 @@ function App() {
 }
 
 /* Forms */
+/* Seletor de cores em grade (perfis, contas e cartões) */
+function ColorPicker({ value, onChange, usedColors }) {
+  const list = ACCT_COLORS.includes(value) || !value ? ACCT_COLORS : [value, ...ACCT_COLORS];
+  const used = usedColors || [];
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 8 } },
+    h("div", { style: { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 10, justifyItems: "center" } },
+      list.map(c => {
+        const sel = value === c;
+        return h("button", {
+          key: c, type: "button", title: COLOR_NAMES[c] || "Cor atual",
+          onClick: () => onChange(c),
+          style: { width: 36, height: 36, borderRadius: "50%", background: c, cursor: "pointer", padding: 0, display: "flex", alignItems: "center", justifyContent: "center",
+            border: "3px solid " + (sel ? C.card : "transparent"), boxShadow: sel ? "0 0 0 2px " + C.text : "none", position: "relative" }
+        },
+          sel && h("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "#fff", strokeWidth: 3.5, strokeLinecap: "round", strokeLinejoin: "round" }, h("polyline", { points: "20 6 9 17 4 12" })),
+          !sel && used.includes(c) && h("span", { style: { position: "absolute", bottom: -2, right: -2, width: 10, height: 10, borderRadius: "50%", background: C.card, border: "2px solid " + c } })
+        );
+      })
+    ),
+    h("div", { style: { fontSize: 12, color: C.textSec, display: "flex", alignItems: "center", gap: 6 } },
+      h("span", { style: { width: 12, height: 12, borderRadius: "50%", background: value } }),
+      h("span", null, COLOR_NAMES[value] || "Cor atual (fora da nova lista)"),
+      used.length > 0 && h("span", { style: { marginLeft: "auto", fontSize: 11, color: C.textTer } }, "◦ já em uso")
+    )
+  );
+}
 function ProfileForm({
   onSubmit,
   initial
@@ -5343,23 +5411,7 @@ function ProfileForm({
     autoFocus: true
   })), /*#__PURE__*/h(Field, {
     label: "Cor"
-  }, /*#__PURE__*/h("div", {
-    style: {
-      display: "flex",
-      gap: 8
-    }
-  }, PROF_COLORS.map(c => /*#__PURE__*/h("button", {
-    key: c,
-    onClick: () => setColor(c),
-    style: {
-      width: 36,
-      height: 36,
-      borderRadius: "50%",
-      background: c,
-      border: color === c ? "3px solid " + C.text : "3px solid transparent",
-      cursor: "pointer"
-    }
-  })))), /*#__PURE__*/h("button", {
+  }, h(ColorPicker, { value: color, onChange: setColor })), /*#__PURE__*/h("button", {
     style: {...ST.submitBtn, opacity: tried && !name.trim() ? 0.5 : 1},
     onClick: handleSubmit
   }, initial ? "Salvar Perfil" : "Criar Perfil"));
@@ -5402,13 +5454,7 @@ function AcctForm({
     onChange: e => setDueDay(e.target.value)
   })), /*#__PURE__*/h(Field, {
     label: "Cor"
-  }, /*#__PURE__*/h("div", {
-    style: {display: "flex", gap: 8, flexWrap: "wrap"}
-  }, ACCT_COLORS.map(c => /*#__PURE__*/h("button", {
-    key: c,
-    onClick: () => setColor(c),
-    style: {width: 32, height: 32, borderRadius: "50%", background: c, border: color === c ? "3px solid " + C.text : "3px solid transparent", cursor: "pointer"}
-  })))), /*#__PURE__*/h("button", {
+  }, h(ColorPicker, { value: color, onChange: setColor, usedColors })), /*#__PURE__*/h("button", {
     style: {...ST.submitBtn, opacity: tried && !name.trim() ? 0.5 : 1},
     onClick: handleSubmit
   }, initial ? "Salvar" : "Criar", " ", type === "bank" ? "Conta" : "Cartão"));
