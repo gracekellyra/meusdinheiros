@@ -379,6 +379,40 @@ const COLOR_NAMES = {
   "#881337": "Vinho", "#db2777": "Rosa", "#c084fc": "Lilás", "#7c3aed": "Roxo", "#78350f": "Marrom", "#64748b": "Cinza"
 };
 const ACCT_COLORS = Object.keys(COLOR_NAMES);
+// texto legível sobre um fundo colorido (escuro em cores claras, branco nas demais)
+// tom legível da cor sobre fundo claro (escurece cores muito claras)
+const readable = hex => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return hex;
+  const n = parseInt(m[1], 16); let r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  if ((0.299 * r + 0.587 * g + 0.114 * b) / 255 <= 0.7) return hex;
+  const k = 0.62; r = Math.round(r * k); g = Math.round(g * k); b = Math.round(b * k);
+  return "#" + [r, g, b].map(x => x.toString(16).padStart(2, "0")).join("");
+};
+/* Camadas abertas dentro de componentes (ex.: calculadora): o botão voltar fecha a de cima */
+const BackLayers = { stack: [], ignore: 0 };
+function useBackLayer(open, close) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const entry = { close: () => closeRef.current() };
+    BackLayers.stack.push(entry);
+    window.history.pushState({ financasLayer: true }, "");
+    return () => {
+      const i = BackLayers.stack.indexOf(entry);
+      if (i >= 0) { // fechada pelo app (não pelo voltar): remove a entrada do histórico
+        BackLayers.stack.splice(i, 1);
+        BackLayers.ignore += 1;
+        window.history.back();
+      }
+    };
+  }, [open]);
+}
+const textOn = hex => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return "#fff";
+  const n = parseInt(m[1], 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.7 ? "#1e293b" : "#fff";
+};
 const PROF_COLORS = ACCT_COLORS;
 const fmt = v => {
   try {
@@ -1059,6 +1093,7 @@ function MoneyInput({
   const [op, setOp] = useState(null);
   const [waitSecond, setWaitSecond] = useState(false);
   const [justCalc, setJustCalc] = useState(false);
+  useBackLayer(open, () => setOpen(false));
   const cents = Math.round((parseFloat(value) || 0) * 100);
   const fieldDisplay = cents === 0 ? "0,00" : (cents / 100).toLocaleString("pt-BR", {
     minimumFractionDigits: 2,
@@ -1543,6 +1578,7 @@ function App() {
   const [modal, setModal] = useState(null);
   const [editItem, setEditItem] = useState(null);
   const [profMenuOpen, setProfMenuOpen] = useState(false);
+  const [profMenuPos, setProfMenuPos] = useState({ top: 60, left: 16 });
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [month, setMonth] = useState(() => {
@@ -1740,14 +1776,16 @@ function App() {
   const [dashCatDetail, setDashCatDetail] = useState(null);
   const [dashSubOpen, setDashSubOpen] = useState(null);
   const [listFilterOpen, setListFilterOpen] = useState(false);
+  const [homeInactOpen, setHomeInactOpen] = useState(false);
   const [dashAcctFilter, setDashAcctFilter] = useState([]);
 
   /* Botão voltar do celular/navegador: cada camada aberta (tela, busca, janela) ocupa uma entrada no histórico */
-  const navDepth = (viewStack.length - 1) + (searchOpen ? 1 : 0) + (modal || dashCatDetail ? 1 : 0);
+  const filterLayer = listFilterOpen && view === "expenses";
+  const navDepth = (viewStack.length - 1) + (searchOpen ? 1 : 0) + (modal || dashCatDetail ? 1 : 0) + (profMenuOpen ? 1 : 0) + (filterLayer ? 1 : 0);
   const histDepth = useRef(0);
   const ignorePops = useRef(0);
   const layersRef = useRef({});
-  layersRef.current = { modal, dashCatDetail, searchOpen, viewLen: viewStack.length };
+  layersRef.current = { modal, dashCatDetail, searchOpen, viewLen: viewStack.length, profMenuOpen, filterLayer };
   useEffect(() => {
     const diff = navDepth - histDepth.current;
     if (diff > 0) {
@@ -1762,10 +1800,16 @@ function App() {
   useEffect(() => {
     const onPop = () => {
       if (ignorePops.current > 0) { ignorePops.current -= 1; return; }
+      if (BackLayers.ignore > 0) { BackLayers.ignore -= 1; return; }
+      if (BackLayers.stack.length) { BackLayers.stack.pop().close(); return; }
       if (histDepth.current <= 0) return;
       histDepth.current -= 1;
       const L = layersRef.current;
-      if (L.modal || L.dashCatDetail) {
+      if (L.profMenuOpen) {
+        setProfMenuOpen(false);
+      } else if (L.filterLayer) {
+        setListFilterOpen(false);
+      } else if (L.modal || L.dashCatDetail) {
         setModal(null); setEditItem(null); setDashCatDetail(null); setDashSubOpen(null);
       } else if (L.searchOpen) {
         setSearchOpen(false); setSearchQ("");
@@ -3255,7 +3299,7 @@ function App() {
 
   /* ═══ LISTA DE DESPESAS ═══ */
   if (view === "expenses") {
-    const allAccts = [...accounts].sort((a, b) => {
+    const allAccts = accounts.filter(a => !a.inactive).sort((a, b) => {
       if (a.type !== b.type) return a.type === "bank" ? -1 : 1;
       const pa = profiles.find(p => p.id === a.profileId)?.name || "";
       const pb = profiles.find(p => p.id === b.profileId)?.name || "";
@@ -3323,6 +3367,7 @@ function App() {
             h("span", { style: { color: C.textSec, fontSize: 10, transition: "transform .2s", transform: listFilterOpen ? "rotate(180deg)" : "none" } }, "▼")
           )
         ),
+        listFilterOpen && h("div", { style: { position: "fixed", inset: 0, zIndex: -1 }, onClick: () => setListFilterOpen(false) }),
         listFilterOpen && h("div", { style: { padding: "8px 16px 0", display: "flex", flexDirection: "column", gap: 6 } },
           h("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
             chip(allOn, C.blue, "Todas", () => setListAccts(allOn ? [] : validIds), "all"),
@@ -3765,6 +3810,11 @@ function App() {
   }
 
   /* ═══ HOME ═══ */
+  const showBanks = activeProfile.hasBanks !== false;
+  const showCards = activeProfile.hasCards !== false;
+  const homeBanks = showBanks ? bankAccts.filter(a => !a.inactive) : [];
+  const homeCards = showCards ? cardAccts.filter(a => !a.inactive) : [];
+  const homeInactive = [...(showBanks ? bankAccts : []), ...(showCards ? cardAccts : [])].filter(a => a.inactive);
   if (view === "home") return /*#__PURE__*/h("div", {
     style: ST.app,
     className: flipClass,
@@ -3778,10 +3828,10 @@ function App() {
       alignItems: "center",
       gap: 6,
       padding: "6px 12px",
-      border: "1.5px solid " + activeProfile.color,
+      border: "1.5px solid " + readable(activeProfile.color),
       borderRadius: 20,
       background: "transparent",
-      color: activeProfile.color,
+      color: readable(activeProfile.color),
       cursor: "pointer",
       fontSize: 14,
       fontWeight: 600,
@@ -3792,8 +3842,12 @@ function App() {
       flexShrink: 1,
       maxWidth: "45%"
     },
-    onClick: () => setProfMenuOpen(!profMenuOpen)
-  }, h("span", { style: { display: "flex", flexShrink: 0 } }, h(IcoUser, null)), h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } }, activeProfile.name)), /*#__PURE__*/h("div", {
+    onClick: e => {
+      const r = e.currentTarget.getBoundingClientRect();
+      setProfMenuPos({ top: r.bottom + window.scrollY + 6, left: Math.max(8, r.left) });
+      setProfMenuOpen(!profMenuOpen);
+    }
+  }, h("span", { style: { display: "flex", flexShrink: 0 } }, h(IcoUser, null)), h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 } }, activeProfile.name), h("span", { style: { fontSize: 9, marginLeft: 2, flexShrink: 0 } }, "▼")), /*#__PURE__*/h("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -3847,228 +3901,52 @@ function App() {
       ...(balMode === "full" ? ST.toggleActive : {})
     },
     onClick: () => setBalMode("full")
-  }, "M\xEAs inteiro")), profMenuOpen && /*#__PURE__*/h("div", {
-    style: {
-      background: C.card,
-      border: "1px solid " + C.cardBorder,
-      borderRadius: 12,
-      margin: "0 16px 12px",
-      padding: 8,
-      boxShadow: "0 4px 12px rgba(0,0,0,0.08)"
-    }
-  }, profiles.map(p => /*#__PURE__*/h("button", {
-    key: p.id,
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      fontWeight: 500,
-      color: p.id === curProfileId ? C.text : p.color
+  }, "M\xEAs inteiro")), profMenuOpen && h(React.Fragment, null,
+    h("div", { style: { position: "fixed", inset: 0, zIndex: 90 }, onClick: () => setProfMenuOpen(false) }),
+    h("div", {
+      style: { position: "absolute", top: profMenuPos.top, left: profMenuPos.left, width: 260, maxWidth: "calc(100vw - 16px)", zIndex: 91, background: C.card, border: "1px solid " + C.cardBorder, borderRadius: 14, boxShadow: "0 10px 30px rgba(0,0,0,0.18)", padding: 12 }
     },
-    onClick: () => {
-      setCurProfileId(p.id);
-      setProfMenuOpen(false);
-    }
-  }, /*#__PURE__*/h(IcoUser, null), " ", p.name, p.id === curProfileId ? " ✓" : "")), /*#__PURE__*/h("div", {
-    style: {
-      borderTop: "1px solid " + C.cardBorder,
-      margin: "6px 0"
-    }
-  }), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.blue
-    },
-    onClick: () => {
-      setModal("newProfile");
-      setProfMenuOpen(false);
-    }
-  }, /*#__PURE__*/h(IcoPlus, null), " Novo Perfil"), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.blue
-    },
-    onClick: () => { setModal("editProfile"); setProfMenuOpen(false); }
-  }, /*#__PURE__*/h(IcoEdit, null), " Editar Perfil"), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.red
-    },
-    onClick: () => deleteProfile(curProfileId)
-  }, /*#__PURE__*/h(IcoTrash, null), " Excluir Perfil"), /*#__PURE__*/h("div", {
-    style: {
-      borderTop: "1px solid " + C.cardBorder,
-      margin: "6px 0"
-    }
-  }), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.green
-    },
-    onClick: exportData
-  }, "\uD83D\uDD12 Exportar Backup"), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.amber
-    },
-    onClick: () => {
-      importRef.current?.click();
-      setProfMenuOpen(false);
-    }
-  }, "\uD83D\uDD11 Importar Backup"), /*#__PURE__*/h("div", {
-    style: {
-      borderTop: "1px solid " + C.cardBorder,
-      margin: "6px 0"
-    }
-  }), hasPin() ? /*#__PURE__*/h(React.Fragment, null, /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.purple
-    },
-    onClick: () => {
-      setPinInput("");
-      setPinSetup("new");
-      setProfMenuOpen(false);
-    }
-  }, "\uD83D\uDD04 Alterar PIN"), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.red
-    },
-    onClick: () => {
-      removePin();
-      setProfMenuOpen(false);
-    }
-  }, "\uD83D\uDEAB Remover PIN")) : /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.purple
-    },
-    onClick: () => {
-      setPinInput("");
-      setPinSetup("new");
-      setProfMenuOpen(false);
-    }
-  }, "\uD83D\uDD10 Definir PIN"), /*#__PURE__*/h("div", {
-    style: {
-      borderTop: "1px solid " + C.cardBorder,
-      margin: "6px 0"
-    }
-  }), /*#__PURE__*/h("a", {
-    href: "mailto:ramiro.gracekelly4@gmail.com?subject=Feedback%20App%20Finan%C3%A7as",
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.textSec,
-      textDecoration: "none"
-    },
-    onClick: () => setProfMenuOpen(false)
-  }, "\uD83D\uDCAC Enviar Feedback"), /*#__PURE__*/h("button", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      width: "100%",
-      padding: "10px 12px",
-      background: "none",
-      border: "none",
-      cursor: "pointer",
-      borderRadius: 8,
-      fontSize: 14,
-      color: C.textSec
-    },
-    onClick: () => {
-      toggleTheme();
-      setProfMenuOpen(false);
-    }
-  }, theme === "light" ? "🌙 Modo Escuro" : "☀️ Modo Claro")), /*#__PURE__*/h("input", {
+      h("div", { style: { fontSize: 10, fontWeight: 700, color: C.textTer, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 } }, "Perfis"),
+      h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+        ...profiles.map(p => {
+          const sel = p.id === curProfileId;
+          const rc = theme === "dark" ? p.color : readable(p.color);
+          return h("button", {
+            key: p.id,
+            style: { display: "inline-flex", alignItems: "center", gap: 5, padding: "6px 12px", borderRadius: 20, border: "1.5px solid " + (sel ? p.color : rc), background: sel ? p.color : "transparent", color: sel ? textOn(p.color) : rc, fontSize: 13, fontWeight: sel ? 700 : 600, cursor: "pointer", maxWidth: "100%" },
+            onClick: () => { setCurProfileId(p.id); setProfMenuOpen(false); }
+          }, h("span", { style: { display: "flex", flexShrink: 0 } }, h(IcoUser, null)), h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.name));
+        }),
+        h("button", {
+          key: "new",
+          style: { display: "inline-flex", alignItems: "center", gap: 4, padding: "6px 12px", borderRadius: 20, border: "1.5px dashed " + C.blue, background: "transparent", color: C.blue, fontSize: 13, fontWeight: 600, cursor: "pointer" },
+          onClick: () => { setModal("newProfile"); setProfMenuOpen(false); }
+        }, "+ Novo")
+      ),
+      (() => {
+        const row = (icon, label, color, onClick, href) => h(href ? "a" : "button", {
+          key: label, href, onClick,
+          style: { display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "8px 6px", background: "none", border: "none", borderRadius: 8, cursor: "pointer", fontSize: 14, color: color || C.text, textDecoration: "none", textAlign: "left" }
+        }, h("span", { style: { width: 20, display: "flex", justifyContent: "center", flexShrink: 0 } }, icon), label);
+        const hr = k => h("div", { key: k, style: { borderTop: "1px solid " + C.cardBorder, margin: "8px 0" } });
+        return [
+          hr("h1"),
+          row(h(IcoEdit, null), "Editar perfil", C.blue, () => { setModal("editProfile"); setProfMenuOpen(false); }),
+          row(h(IcoTrash, null), "Excluir perfil", C.red, () => deleteProfile(curProfileId)),
+          hr("h2"),
+          row("\uD83D\uDD12", "Exportar backup", null, exportData),
+          row("\uD83D\uDD11", "Importar backup", null, () => { importRef.current?.click(); setProfMenuOpen(false); }),
+          ...(hasPin() ? [
+            row("\uD83D\uDD04", "Alterar PIN", null, () => { setPinInput(""); setPinSetup("new"); setProfMenuOpen(false); }),
+            row("\uD83D\uDEAB", "Remover PIN", null, () => { removePin(); setProfMenuOpen(false); })
+          ] : [row("\uD83D\uDD10", "Definir PIN", null, () => { setPinInput(""); setPinSetup("new"); setProfMenuOpen(false); })]),
+          hr("h3"),
+          row("\uD83D\uDCAC", "Enviar feedback", null, () => setProfMenuOpen(false), "mailto:ramiro.gracekelly4@gmail.com?subject=Feedback%20App%20Finan%C3%A7as"),
+          row(theme === "light" ? "\uD83C\uDF19" : "\u2600\uFE0F", theme === "light" ? "Modo escuro" : "Modo claro", null, () => { toggleTheme(); setProfMenuOpen(false); })
+        ];
+      })()
+    )
+  ), /*#__PURE__*/h("input", {
     ref: importRef,
     type: "file",
     accept: ".bkp,.json",
@@ -4088,17 +3966,17 @@ function App() {
       h("button", { style: { background: C.purple, color: "#fff", border: "none", borderRadius: 8, padding: "6px 10px", fontSize: 11, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }, onClick: exportData }, "Exportar"),
       h("button", { style: { background: "none", border: "none", color: C.textSec, fontSize: 10, cursor: "pointer", padding: 2 }, onClick: dismissBackup }, "Depois")
     )
-  ), (bankAccts.length > 0 || cardAccts.length > 0) && (() => {
+  ), (homeBanks.length > 0 || homeCards.length > 0) && (() => {
     const useT = balMode === "today" && isCurrentMonth;
     const tf = t => !useT || t.date <= todayKey;
-    const tB = bankAccts.reduce((s, a) => {
+    const tB = homeBanks.reduce((s, a) => {
       const prev = getBankPrev(a.id);
       const mT = getMonthTxs(a.id);
       const i = mT.filter(t => (t.type === "income" || t.type === "transfer_in") && tf(t)).reduce((ss, t) => ss + t.amount, 0);
       const e = mT.filter(t => (t.type === "expense" || t.type === "transfer") && tf(t)).reduce((ss, t) => ss + t.amount, 0);
       return s + prev + i - e;
     }, 0);
-    const tC = cardAccts.reduce((s, a) => {
+    const tC = homeCards.reduce((s, a) => {
       const m = getMonthTxs(a.id);
       const sp = m.filter(t => t.type === "expense" || t.type === "transfer").reduce((ss, t) => ss + t.amount, 0);
       const est = m.filter(t => t.type === "income").reduce((ss, t) => ss + t.amount, 0);
@@ -4143,7 +4021,7 @@ function App() {
         fontSize: 12,
         fontFamily: "'JetBrains Mono',monospace"
       }
-    }, /*#__PURE__*/h("span", null, /*#__PURE__*/h("span", {
+    }, showBanks && /*#__PURE__*/h("span", null, /*#__PURE__*/h("span", {
       style: {
         color: C.textSec
       }
@@ -4151,7 +4029,7 @@ function App() {
       style: {
         color: Math.round(tB * 100) > 0 ? C.green : Math.round(tB * 100) < 0 ? C.red : C.amber
       }
-    }, fmt(tB))), /*#__PURE__*/h("span", null, /*#__PURE__*/h("span", {
+    }, fmt(tB))), showCards && /*#__PURE__*/h("span", null, /*#__PURE__*/h("span", {
       style: {
         color: C.textSec
       }
@@ -4160,7 +4038,7 @@ function App() {
         color: tC > 0 ? C.red : C.green
       }
     }, tC > 0 ? "-" : "", fmt(tC)))));
-  })(), /*#__PURE__*/h("div", {
+  })(), showBanks && /*#__PURE__*/h("div", {
     style: ST.sec
   }, /*#__PURE__*/h("div", {
     style: ST.secH
@@ -4179,9 +4057,9 @@ function App() {
   }, "Contas Banc\xE1rias"), /*#__PURE__*/h("button", {
     style: ST.addSm,
     onClick: () => setModal("newBank")
-  }, /*#__PURE__*/h(IcoPlus, null))), bankAccts.length === 0 && /*#__PURE__*/h("p", {
+  }, /*#__PURE__*/h(IcoPlus, null))), homeBanks.length === 0 && /*#__PURE__*/h("p", {
     style: ST.empty
-  }, "Toque + para adicionar"), bankAccts.map(a => {
+  }, "Toque + para adicionar"), homeBanks.map(a => {
     const prev = getBankPrev(a.id);
     const mT = getMonthTxs(a.id);
     const useT = balMode === "today" && isCurrentMonth;
@@ -4239,7 +4117,7 @@ function App() {
         color: C.red
       }
     }, "\u2212", fmt(exp)))));
-  })), /*#__PURE__*/h("div", {
+  })), showCards && /*#__PURE__*/h("div", {
     style: ST.sec
   }, /*#__PURE__*/h("div", {
     style: ST.secH
@@ -4258,9 +4136,9 @@ function App() {
   }, "Cart\xF5es de Cr\xE9dito"), /*#__PURE__*/h("button", {
     style: ST.addSm,
     onClick: () => setModal("newCard")
-  }, /*#__PURE__*/h(IcoPlus, null))), cardAccts.length === 0 && /*#__PURE__*/h("p", {
+  }, /*#__PURE__*/h(IcoPlus, null))), homeCards.length === 0 && /*#__PURE__*/h("p", {
     style: ST.empty
-  }, "Toque + para adicionar"), cardAccts.map(a => {
+  }, "Toque + para adicionar"), homeCards.map(a => {
     const mT = getMonthTxs(a.id);
     const sp = mT.filter(t => t.type === "expense" || t.type === "transfer").reduce((s, t) => s + t.amount, 0);
     const est = mT.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0);
@@ -4312,7 +4190,20 @@ function App() {
         color: C.textSec
       }
     }, mT.length, " transa\xE7", mT.length === 1 ? "\xE3o" : "\xF5es")));
-  })), /*#__PURE__*/h(Modal, {
+  })), homeInactive.length > 0 && h("div", { style: ST.sec },
+    h("button", {
+      style: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "10px 4px", background: "none", border: "none", borderTop: "1px solid " + C.cardBorder, cursor: "pointer", color: C.textSec, fontSize: 13, fontWeight: 600 },
+      onClick: () => setHomeInactOpen(o => !o)
+    }, "Inativas (", homeInactive.length, ")", h("span", { style: { marginLeft: "auto", fontSize: 10, transition: "transform .2s", transform: homeInactOpen ? "rotate(180deg)" : "none" } }, "▼")),
+    homeInactOpen && homeInactive.map(a => h("div", {
+      key: a.id,
+      style: { ...ST.aCard, borderLeftColor: a.color, opacity: 0.6, padding: "10px 16px" },
+      onClick: () => { setSelAcctId(a.id); pushView("detail"); }
+    }, h("div", { style: ST.aRow },
+      h("span", { style: { fontSize: 14, fontWeight: 600, color: C.text } }, a.type === "bank" ? "🏦 " : "💳 ", a.name),
+      h("span", { style: { ...ST.badge, fontSize: 10 } }, "Inativ", a.type === "bank" ? "a" : "o")
+    )))
+  ), /*#__PURE__*/h(Modal, {
     open: modal === "newProfile",
     onClose: () => setModal(null),
     title: "Novo Perfil"
@@ -4324,6 +4215,7 @@ function App() {
     title: "Editar Perfil"
   }, /*#__PURE__*/h(ProfileForm, {
     key: "edit-" + curProfileId,
+    acctCounts: { banks: bankAccts.length, cards: cardAccts.length },
     initial: activeProfile,
     onSubmit: updateProfile
   })), /*#__PURE__*/h(Modal, {
@@ -4357,7 +4249,7 @@ function App() {
   const cPd = !isBank ? monthTxs.filter(t => t.type === "transfer_in").reduce((s, t) => s + t.amount, 0) : 0;
   const cFatura = Math.max(0, cSp - cEstorno);
   const moveCross = !!editItem && (editItem.type === "income" || editItem.type === "expense");
-  const moveTargets = accounts.filter(a => a.id !== selAcctId && (moveCross || a.type === (curAcct ? curAcct.type : "bank"))).sort((a, b) => {
+  const moveTargets = accounts.filter(a => a.id !== selAcctId && !a.inactive && (moveCross || a.type === (curAcct ? curAcct.type : "bank"))).sort((a, b) => {
     if (a.type !== b.type) return a.type === "bank" ? -1 : 1;
     const pA = profiles.find(p => p.id === a.profileId);
     const pB = profiles.find(p => p.id === b.profileId);
@@ -4473,7 +4365,11 @@ function App() {
       ...(balMode === "full" ? ST.toggleActive : {})
     },
     onClick: () => setBalMode("full")
-  }, "M\xEAs inteiro"))), /*#__PURE__*/h("div", {
+  }, "M\xEAs inteiro"))), curAcct?.inactive && h("div", {
+    style: { margin: "0 16px 10px", padding: "10px 12px", background: C.badgeBg, border: "1px solid " + C.cardBorder, borderRadius: 10, display: "flex", alignItems: "center", gap: 10, fontSize: 12, color: C.textSec }
+  }, h("span", { style: { flex: 1 } }, isBank ? "Conta inativa" : "Cartão inativo", " · não aparece na tela inicial"),
+    h("button", { style: { background: C.green, color: "#fff", border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }, onClick: () => updateAccount(selAcctId, { inactive: false }) }, "Reativar")
+  ), /*#__PURE__*/h("div", {
     style: {
       display: "flex",
       gap: 6,
@@ -4900,8 +4796,8 @@ function App() {
     title: "Trocar " + (isBank ? "Conta" : "Cartão")
   }, h("div", { style: { display: "flex", flexDirection: "column", gap: 0 } },
     (() => {
-      const banks = accounts.filter(a => a.type === "bank" && a.id !== selAcctId);
-      const cards = accounts.filter(a => a.type === "card" && a.id !== selAcctId);
+      const banks = accounts.filter(a => a.type === "bank" && a.id !== selAcctId && !a.inactive);
+      const cards = accounts.filter(a => a.type === "card" && a.id !== selAcctId && !a.inactive);
       const profName = a => { const p = profiles.find(x => x.id === a.profileId); return p ? p.name : ""; };
       const btn = a => h("button", { key: a.id, style: { display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "10px 12px", background: "none", border: "none", borderBottom: "1px solid " + C.cardBorder, cursor: "pointer" }, onClick: () => { setSelAcctId(a.id); setModal(null); } },
         h("span", { style: { fontSize: 16 } }, a.type === "bank" ? "🏦" : "💳"),
@@ -5383,16 +5279,30 @@ function ColorPicker({ value, onChange, usedColors }) {
 }
 function ProfileForm({
   onSubmit,
-  initial
+  initial,
+  acctCounts
 }) {
   const [name, setName] = useState(initial?.name || "");
   const [color, setColor] = useState(initial?.color || PROF_COLORS[0]);
+  const [hasBanks, setHasBanks] = useState(initial?.hasBanks !== false);
+  const [hasCards, setHasCards] = useState(initial?.hasCards !== false);
   const [tried, setTried] = useState(false);
   const handleSubmit = () => {
     setTried(true);
     if (!name.trim()) return;
-    onSubmit({ name: name.trim(), color });
+    onSubmit({ name: name.trim(), color, hasBanks, hasCards });
   };
+  // pelo menos uma opção fica marcada
+  const toggleKind = k => {
+    if (k === "banks") { if (hasBanks && !hasCards) return; setHasBanks(!hasBanks); }
+    else { if (hasCards && !hasBanks) return; setHasCards(!hasCards); }
+  };
+  const kindBtn = (on, icon, label, k) => h("button", {
+    type: "button",
+    style: { ...ST.typeBtn, ...(on ? { borderColor: C.blue, color: C.blue, background: C.purpleBg } : {}) },
+    onClick: () => toggleKind(k)
+  }, h("span", { style: { display: "flex" } }, icon), label, on && h("span", { style: { display: "flex", marginLeft: 2 } }, h(IcoCheck, null)));
+  const hiddenWarn = acctCounts && ((!hasBanks && acctCounts.banks > 0) || (!hasCards && acctCounts.cards > 0));
   return /*#__PURE__*/h("div", {
     style: {
       display: "flex",
@@ -5411,7 +5321,14 @@ function ProfileForm({
     autoFocus: true
   })), /*#__PURE__*/h(Field, {
     label: "Cor"
-  }, h(ColorPicker, { value: color, onChange: setColor })), /*#__PURE__*/h("button", {
+  }, h(ColorPicker, { value: color, onChange: setColor })), h(Field, {
+    label: "Este perfil usa"
+  }, h("div", { style: { display: "flex", gap: 8 } },
+    kindBtn(hasBanks, h(IcoBank, null), "Conta", "banks"),
+    kindBtn(hasCards, h(IcoCard, null), "Cartão", "cards")
+  ), hiddenWarn && h("span", { style: { fontSize: 11, color: C.amber, marginTop: 2 } },
+    !hasBanks ? "As contas que este perfil já tem continuam salvas" : "Os cartões que este perfil já tem continuam salvos",
+    ", só deixam de aparecer na tela inicial.")), /*#__PURE__*/h("button", {
     style: {...ST.submitBtn, opacity: tried && !name.trim() ? 0.5 : 1},
     onClick: handleSubmit
   }, initial ? "Salvar Perfil" : "Criar Perfil"));
@@ -5426,11 +5343,12 @@ function AcctForm({
   const avail = ACCT_COLORS.filter(c => !usedColors.includes(c));
   const [color, setColor] = useState(initial?.color || avail[0] || ACCT_COLORS[0]);
   const [dueDay, setDueDay] = useState(initial?.dueDay || "");
+  const [inactive, setInactive] = useState(!!initial?.inactive);
   const [tried, setTried] = useState(false);
   const handleSubmit = () => {
     setTried(true);
     if (!name.trim()) return;
-    onSubmit({name: name.trim(), color, type, ...(type === "card" ? {dueDay: parseInt(dueDay) || 0} : {})});
+    onSubmit({name: name.trim(), color, type, inactive, ...(type === "card" ? {dueDay: parseInt(dueDay) || 0} : {})});
   };
   return /*#__PURE__*/h("div", {
     style: {display: "flex", flexDirection: "column", gap: 14}
@@ -5454,7 +5372,13 @@ function AcctForm({
     onChange: e => setDueDay(e.target.value)
   })), /*#__PURE__*/h(Field, {
     label: "Cor"
-  }, h(ColorPicker, { value: color, onChange: setColor, usedColors })), /*#__PURE__*/h("button", {
+  }, h(ColorPicker, { value: color, onChange: setColor, usedColors })), initial && h(Field, {
+    label: "Situação"
+  }, h("div", { style: { display: "flex", gap: 8 } },
+    h("button", { type: "button", style: { ...ST.typeBtn, ...(!inactive ? { borderColor: C.green, color: C.green, background: C.greenBg } : {}) }, onClick: () => setInactive(false) }, "Ativ", type === "bank" ? "a" : "o"),
+    h("button", { type: "button", style: { ...ST.typeBtn, ...(inactive ? { borderColor: C.textSec, color: C.text, background: C.badgeBg } : {}) }, onClick: () => setInactive(true) }, "Inativ", type === "bank" ? "a" : "o")
+  ), inactive && h("span", { style: { fontSize: 11, color: C.textSec, marginTop: 2, lineHeight: 1.4 } },
+    "Não aparece na tela inicial nem nas listas de escolha, e ", type === "bank" ? "o saldo dela não entra" : "a fatura dele não entra", " no saldo total. O histórico continua guardado e aparece na busca. Para reativar, abra em \"Inativ", type === "bank" ? "a" : "o", "s\" no fim da tela inicial.")), /*#__PURE__*/h("button", {
     style: {...ST.submitBtn, opacity: tried && !name.trim() ? 0.5 : 1},
     onClick: handleSubmit
   }, initial ? "Salvar" : "Criar", " ", type === "bank" ? "Conta" : "Cartão"));
@@ -5522,7 +5446,7 @@ function TxForm({
     const pB = gp(b);
     return pA.localeCompare(pB);
   });
-  const sortedAll = sortAccts(allAccounts);
+  const sortedAll = sortAccts(allAccounts.filter(a => !a.inactive || a.id === form.accountId || a.id === form.toAccountId || a.id === account?.id));
   // For transfers: destination excludes selected origin
   const transferDests = sortedAll.filter(a => a.id !== form.accountId);
   const isEditing = !!initial;
