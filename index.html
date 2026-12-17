@@ -358,17 +358,17 @@ const CAT_TREE = {
   "Alimentação": ["Supermercado", "Restaurante", "Delivery", "Padaria", "Feira", "Lanches", "Guloseimas", "Outros"],
   "Moradia": ["Aluguel", "Condomínio", "Energia", "Água", "Gás", "Internet", "IPTU", "Manutenção", "Decoração", "Utensílios", "Limpeza", "Outros"],
   "Transporte": ["Combustível", "Estacionamento", "Transporte público", "Uber/99", "Manutenção veículo", "Seguro veículo", "IPVA", "Pedágio", "Outros"],
-  "Saúde": ["Plano de saúde", "Consulta médica", "Farmácia", "Dentista", "Exames", "Academia", "Outros"],
+  "Saúde": ["Plano de saúde", "Consulta médica", "Farmácia", "Dentista", "Exames", "Academia", "Terapia", "Outros"],
   "Educação": ["Escola/Faculdade", "Curso online", "Livros", "Material escolar", "Papelaria", "Outros"],
   "Lazer": ["Cinema", "Teatro", "Viagem", "Streaming", "Jogos", "Hobby", "Eventos", "Outros"],
   "Vestuário": ["Roupas", "Calçados", "Acessórios", "Outros"],
   "Renda": ["Salário", "Comissão", "Freelance", "Investimentos", "Aluguel recebido", "Vendas", "Bônus", "Estorno", "Reembolso", "13º Salário", "Férias", "Dividendos", "Outros"],
-  "Finanças": ["Transferência", "Empréstimo", "Juros", "Tarifas bancárias", "Outros"],
+  "Finanças": ["Transferência", "Empréstimo", "Juros", "Tarifas bancárias", "Impostos", "Investimentos (aplicação)", "Outros"],
   "Compras": ["Eletrônicos", "Móveis", "Eletrodomésticos", "Presentes", "Acessórios", "Outros"],
   "Serviços": ["Assinaturas", "Celular", "Seguros", "Contabilidade", "Outros"],
   "Pets": ["Ração", "Veterinário", "Acessórios", "Outros"],
-  "Pessoal": ["Beleza", "Cuidados pessoais", "Dízimo", "Outros"],
-  "Marketing Digital": ["Tráfego pago", "Ferramentas", "Plataformas", "Produção de conteúdo", "Equipamentos", "Assessoria", "Cursos", "Comissão plataforma", "Publi/Parceria", "Plataformas digitais", "Imposto", "Outros"],
+  "Pessoal": ["Beleza", "Cuidados pessoais", "Dízimo e doações", "Outros"],
+  "Marketing Digital": ["Tráfego pago", "Ferramentas", "Produção de conteúdo", "Equipamentos", "Assessoria", "Cursos", "Comissão plataforma", "Publi/Parceria", "Plataformas digitais", "Impostos", "Outros"],
   "Outros": ["Outros"]
 };
 const CAT_KEYS = Object.keys(CAT_TREE);
@@ -492,11 +492,41 @@ function migrateColors(d) {
   const out = { ...d, profiles: fix(d.profiles), accounts: fix(d.accounts) };
   return { data: out, changed };
 }
+/* Categorias renomeadas ou removidas: leva as transações para o nome novo */
+const CAT_RENAMES = {
+  "Marketing Digital > Plataformas": "Marketing Digital > Plataformas digitais",
+  "Marketing Digital > Imposto": "Marketing Digital > Impostos",
+  "Pessoal > Dízimo": "Pessoal > Dízimo e doações"
+};
+function migrateCategories(d) {
+  let changed = false;
+  const fix = c => { if (c && CAT_RENAMES[c]) { changed = true; return CAT_RENAMES[c]; } return c; };
+  const txs = Array.isArray(d.txs) ? d.txs.map(t => {
+    let u = t;
+    const nc = fix(t.category);
+    if (nc !== t.category) u = { ...u, category: nc };
+    if (t.monthOverrides) {
+      let moChanged = false; const mo = {};
+      Object.entries(t.monthOverrides).forEach(([k, v]) => {
+        const c2 = v && v.category ? fix(v.category) : null;
+        if (c2 && c2 !== v.category) { mo[k] = { ...v, category: c2 }; moChanged = true; } else mo[k] = v;
+      });
+      if (moChanged) u = { ...u, monthOverrides: mo };
+    }
+    return u;
+  }) : d.txs;
+  return { data: { ...d, txs }, changed };
+}
+function migrateAll(d) {
+  const a = migrateColors(d);
+  const b = migrateCategories(a.data);
+  return { data: b.data, changed: a.changed || b.changed };
+}
 function loadAll() {
   try {
     const r = localStorage.getItem(STORE_KEY);
     if (r) {
-      const { data, changed } = migrateColors(JSON.parse(r));
+      const { data, changed } = migrateAll(JSON.parse(r));
       if (changed) { try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) {} }
       return data;
     }
@@ -1908,7 +1938,7 @@ function App() {
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       const json = await decryptData(buf, pwd);
-      const data = migrateColors(JSON.parse(json)).data;
+      const data = migrateAll(JSON.parse(json)).data;
       if (!data.profiles || !data.accounts || !data.txs) {
         alert("Arquivo inválido.");
         e.target.value = "";
