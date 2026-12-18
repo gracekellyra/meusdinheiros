@@ -354,7 +354,7 @@ const getST = () => ({
   }
 });
 let ST = getST();
-const CAT_TREE = {
+const DEFAULT_CAT_TREE = {
   "Alimentação": ["Supermercado", "Restaurante", "Delivery", "Padaria", "Feira", "Lanches", "Guloseimas", "Outros"],
   "Moradia": ["Aluguel", "Condomínio", "Energia", "Água", "Gás", "Internet", "IPTU", "Manutenção", "Decoração", "Utensílios", "Limpeza", "Outros"],
   "Transporte": ["Combustível", "Estacionamento", "Transporte público", "Uber/99", "Manutenção veículo", "Seguro veículo", "IPVA", "Pedágio", "Outros"],
@@ -371,7 +371,8 @@ const CAT_TREE = {
   "Marketing Digital": ["Tráfego pago", "Ferramentas", "Produção de conteúdo", "Equipamentos", "Assessoria", "Cursos", "Comissão plataforma", "Publi/Parceria", "Plataformas digitais", "Impostos", "Outros"],
   "Outros": ["Outros"]
 };
-const CAT_KEYS = Object.keys(CAT_TREE);
+let CAT_TREE = DEFAULT_CAT_TREE;
+let CAT_KEYS = Object.keys(CAT_TREE);
 const MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const COLOR_NAMES = {
   "#1e3a8a": "Azul escuro", "#0ea5e9": "Azul claro", "#10b981": "Esmeralda", "#15803d": "Verde",
@@ -434,6 +435,19 @@ const td = () => {
 const cardDueFor = (dateStr, acct, sameMonth) => {
   const day = parseInt(acct && acct.dueDay) || 0;
   if (!day || !dateStr) return dateStr || "";
+  const close = parseInt(acct && acct.closingDay) || 0;
+  if (close && !sameMonth) {
+    // compra até o dia do fechamento entra na fatura que fecha naquele mês; depois disso, na seguinte
+    const p = new Date(dateStr + "T12:00:00");
+    let cm = p.getMonth(), cy = p.getFullYear();
+    const lastP = new Date(cy, cm + 1, 0).getDate();
+    if (p.getDate() > Math.min(close, lastP)) { cm++; if (cm > 11) { cm = 0; cy++; } }
+    // vencimento: no mesmo mês do fechamento se o dia de vencimento vem depois; senão no mês seguinte
+    let dm = cm, dy = cy;
+    if (day <= close) { dm++; if (dm > 11) { dm = 0; dy++; } }
+    const lastD = new Date(dy, dm + 1, 0).getDate();
+    return dy + "-" + String(dm + 1).padStart(2, "0") + "-" + String(Math.min(day, lastD)).padStart(2, "0");
+  }
   const d = new Date(dateStr + "T12:00:00");
   let m = d.getMonth(), y = d.getFullYear();
   if (!sameMonth && d.getDate() > day) { m++; if (m > 11) { m = 0; y++; } }
@@ -500,7 +514,9 @@ const CAT_RENAMES = {
 };
 function migrateCategories(d) {
   let changed = false;
-  const fix = c => { if (c && CAT_RENAMES[c]) { changed = true; return CAT_RENAMES[c]; } return c; };
+  const tree = d.categories || DEFAULT_CAT_TREE;
+  const exists = c => { const [k, sc] = (c || "").split(" > "); return !!(tree[k] && tree[k].includes(sc)); };
+  const fix = c => { if (c && CAT_RENAMES[c] && !exists(c)) { changed = true; return CAT_RENAMES[c]; } return c; };
   const txs = Array.isArray(d.txs) ? d.txs.map(t => {
     let u = t;
     const nc = fix(t.category);
@@ -1603,6 +1619,11 @@ function App() {
   const [curProfileId, setCurProfileId] = useState(init.current.curProfileId || null);
   const [accounts, setAccounts] = useState(init.current.accounts || []);
   const [txs, setTxs] = useState(init.current.txs || []);
+  const [budgets, setBudgets] = useState(init.current.budgets || {});
+  const [goals, setGoals] = useState(init.current.goals || []);
+  const [categories, setCategories] = useState(init.current.categories || null);
+  CAT_TREE = categories || DEFAULT_CAT_TREE;
+  CAT_KEYS = Object.keys(CAT_TREE);
   const [viewStack, setViewStack] = useState(["home"]);
   const [selAcctId, setSelAcctId] = useState(null);
   const [modal, setModal] = useState(null);
@@ -1670,12 +1691,15 @@ function App() {
       profiles,
       accounts,
       txs,
-      curProfileId
+      curProfileId,
+      budgets,
+      goals,
+      categories
     }), 400);
     return () => {
       if (st.current) clearTimeout(st.current);
     };
-  }, [profiles, accounts, txs, curProfileId]);
+  }, [profiles, accounts, txs, curProfileId, budgets, goals, categories]);
   const mKey = `${month.y}-${String(month.m + 1).padStart(2, "0")}`;
   const activeProfile = profiles.find(p => p.id === curProfileId) || null;
   const myAccounts = useMemo(() => accounts.filter(a => a.profileId === curProfileId), [accounts, curProfileId]);
@@ -1807,6 +1831,19 @@ function App() {
   const [dashSubOpen, setDashSubOpen] = useState(null);
   const [listFilterOpen, setListFilterOpen] = useState(false);
   const [homeInactOpen, setHomeInactOpen] = useState(false);
+  const [catAction, setCatAction] = useState(null); // { cat, sub? }
+  const [planTab, setPlanTab] = useState("budget");
+  const [budgetCat, setBudgetCat] = useState(null);
+  const [goalEdit, setGoalEdit] = useState(null); // meta sendo criada/editada
+  const [goalDeposit, setGoalDeposit] = useState(null); // { id, sign }
+  const [pendDismissed, setPendDismissed] = useState(false); // some ao fechar; volta na próxima abertura do app
+  const [payBill, setPayBill] = useState(null); // { cardId, mo }
+  // fechar a janela de pendências por qualquer caminho (X, tocar fora, voltar) esconde o círculo
+  const prevModalRef = useRef(null);
+  useEffect(() => {
+    if (prevModalRef.current === "pending" && !modal) setPendDismissed(true);
+    prevModalRef.current = modal;
+  }, [modal]);
   const [dashAcctFilter, setDashAcctFilter] = useState([]);
 
   /* Botão voltar do celular/navegador: cada camada aberta (tela, busca, janela) ocupa uma entrada no histórico */
@@ -1889,6 +1926,9 @@ function App() {
         accounts,
         txs,
         curProfileId,
+        budgets,
+        goals,
+        categories,
         _exportDate: new Date().toISOString(),
         _version: 1
       });
@@ -1951,6 +1991,9 @@ function App() {
       setProfiles(data.profiles);
       setAccounts(data.accounts);
       setTxs(data.txs);
+      setBudgets(data.budgets || {});
+      setGoals(data.goals || []);
+      setCategories(data.categories || null);
       setCurProfileId(data.curProfileId || data.profiles[0]?.id || null);
       setViewStack(["home"]);
       setProfMenuOpen(false);
@@ -2716,7 +2759,8 @@ function App() {
   }, [mKey, month]);
 
   /* Per-account */
-  const getMonthTxs = useCallback(acctId => {
+  const getMonthTxsFor = useCallback((acctId, month) => {
+    const mKey = month.y + "-" + String(month.m + 1).padStart(2, "0");
     const acct = accounts.find(a => a.id === acctId);
     const isCard = acct && acct.type === "card";
     const items = [];
@@ -2794,7 +2838,8 @@ function App() {
       });
     }
     return items.sort((a, b) => a.date.localeCompare(b.date));
-  }, [txs, accounts, mKey, month]);
+  }, [txs, accounts]);
+  const getMonthTxs = useCallback(acctId => getMonthTxsFor(acctId, month), [getMonthTxsFor, month]);
   const getBankBal = useCallback(id => {
     const useToday = balMode === "today" && isCurrentMonth;
     const todayDate = new Date();
@@ -2846,7 +2891,8 @@ function App() {
       return s;
     }, 0);
   }, [txs, month, balMode, isCurrentMonth, todayKey]);
-  const getBankPrev = useCallback(id => {
+  const getBankPrevFor = useCallback((id, month) => {
+    const mKey = month.y + "-" + String(month.m + 1).padStart(2, "0");
     const c = mKey + "-01";
     const cms = new Date(month.y, month.m, 1);
     return txs.filter(t => t.accountId === id).reduce((s, t) => {
@@ -2880,19 +2926,45 @@ function App() {
       if (t.date < c) return s + v;
       return s;
     }, 0);
-  }, [txs, mKey, month]);
+  }, [txs]);
+  const getBankPrev = useCallback(id => getBankPrevFor(id, month), [getBankPrevFor, month]);
   const [searchFuture, setSearchFuture] = useState(false);
+  // filtros da busca
+  const SF0 = { type: "all", acct: "", cat: "", period: "all" };
+  const [sf, setSf] = useState(SF0);
+  const sfActive = sf.type !== "all" || !!sf.acct || !!sf.cat || sf.period !== "all";
   const searchResults = useMemo(() => {
-    if (!searchQ || searchQ.length < 2) return [];
-    const q = searchQ.toLowerCase();
-    const qNum = parseFloat(searchQ.replace(",", "."));
+    const hasQ = searchQ && searchQ.length >= 2;
+    if (!hasQ && !sfActive) return [];
+    const q = (searchQ || "").toLowerCase();
+    const qNum = parseFloat((searchQ || "").replace(",", "."));
     const now = new Date();
-    const endOfMonth = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-31";
+    const ym = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+    const endOfMonth = ym(now) + "-31";
+    // período: [início, fim] em "aaaa-mm-dd"
+    let pStart = null, pEnd = null;
+    if (sf.period === "month") { pStart = ym(now) + "-01"; pEnd = ym(now) + "-31"; }
+    if (sf.period === "3m") { pStart = ym(new Date(now.getFullYear(), now.getMonth() - 2, 1)) + "-01"; pEnd = ym(now) + "-31"; }
+    if (sf.period === "lastm") { const lm = new Date(now.getFullYear(), now.getMonth() - 1, 1); pStart = ym(lm) + "-01"; pEnd = ym(lm) + "-31"; }
+    if (sf.period === "year") { pStart = now.getFullYear() + "-01-01"; pEnd = now.getFullYear() + "-12-31"; }
     let results = txs.filter(t => {
-      const match = t.description?.toLowerCase().includes(q) || t.category?.toLowerCase().includes(q) || !isNaN(qNum) && t.amount === qNum || String(t.amount).replace(".", ",").includes(searchQ);
-      if (!match) return false;
-      if (!searchFuture && !t.isRecurring) {
-        const refDate = t.dueDate || t.date;
+      if (hasQ) {
+        const match = t.description?.toLowerCase().includes(q) || t.category?.toLowerCase().includes(q) || !isNaN(qNum) && t.amount === qNum || String(t.amount).replace(".", ",").includes(searchQ);
+        if (!match) return false;
+      }
+      if (sf.type === "expense" && t.type !== "expense") return false;
+      if (sf.type === "income" && t.type !== "income") return false;
+      if (sf.type === "transfer" && t.type !== "transfer" && t.type !== "transfer_in") return false;
+      if (sf.acct && t.accountId !== sf.acct) return false;
+      if (sf.cat && !(t.category === sf.cat || (t.category || "").split(" > ")[0] === sf.cat)) return false;
+      const refDate = t.dueDate || t.date;
+      if (pStart) {
+        if (t.isRecurring) {
+          if (refDate > pEnd) return false;
+          if (t.endDate && t.endDate < pStart) return false;
+        } else if (refDate < pStart || refDate > pEnd) return false;
+      }
+      if (!searchFuture && !t.isRecurring && !pStart) {
         if (refDate > endOfMonth) return false;
       }
       return true;
@@ -2902,8 +2974,8 @@ function App() {
       const dB = b.dueDate || b.date;
       return dB.localeCompare(dA);
     });
-    return results.slice(0, 50);
-  }, [txs, searchQ, searchFuture]);
+    return results.slice(0, 200);
+  }, [txs, searchQ, searchFuture, sf]);
 
   /* Helper: get tx display color */
   const txColor = t => {
@@ -3256,16 +3328,42 @@ function App() {
     style: { padding: "0 16px 8px", display: "flex", justifyContent: "space-between", alignItems: "center" }
   }, /*#__PURE__*/h("span", {
     style: { fontSize: 12, color: C.textSec }
-  }, searchQ.length >= 2 ? searchResults.length + " resultado" + (searchResults.length !== 1 ? "s" : "") : ""), /*#__PURE__*/h("button", {
+  }, searchQ.length >= 2 || sfActive ? searchResults.length + " resultado" + (searchResults.length !== 1 ? "s" : "") + (searchResults.length === 200 ? " (mostrando os 200 mais recentes)" : "") : ""), /*#__PURE__*/h("button", {
     style: { background: searchFuture ? C.blue : "none", border: "1px solid " + (searchFuture ? C.blue : C.cardBorder), borderRadius: 8, padding: "5px 10px", fontSize: 11, fontWeight: 600, color: searchFuture ? "#fff" : C.textSec, cursor: "pointer" },
     onClick: () => setSearchFuture(p => !p)
-  }, "Incluir futuros")), /*#__PURE__*/h("div", {
+  }, "Incluir futuros")), (() => {
+    // barra de filtros
+    const chip = (v, label) => h("button", { key: v, style: { ...ST.toggleBtn, fontSize: 11, padding: "5px 10px", ...(sf.type === v ? ST.toggleActive : {}) }, onClick: () => setSf(p => ({ ...p, type: v })) }, label);
+    const selS = { ...ST.input, fontSize: 12, padding: "8px 8px", borderRadius: 8, flex: 1, minWidth: 0, ...(false ? {} : {}) };
+    const on = v => v ? { borderColor: C.blue, color: C.blue, fontWeight: 600 } : {};
+    const accs = [...accounts].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "bank" ? -1 : 1));
+    const sumOut = searchResults.filter(t => t.type === "expense").reduce((x, t) => x + t.amount, 0);
+    const sumIn = searchResults.filter(t => t.type === "income").reduce((x, t) => x + t.amount, 0);
+    return h("div", { style: { padding: "0 16px 10px", display: "flex", flexDirection: "column", gap: 8 } },
+      h("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
+        chip("all", "Todos"), chip("expense", "Saídas"), chip("income", "Entradas"), chip("transfer", "Transferências"),
+        sfActive && h("button", { style: { marginLeft: "auto", background: "none", border: "none", color: C.red, fontSize: 11, fontWeight: 600, cursor: "pointer" }, onClick: () => setSf(SF0) }, "Limpar filtros")),
+      h("div", { style: { display: "flex", gap: 6 } },
+        h("select", { "aria-label": "Conta", style: { ...selS, ...on(sf.acct) }, value: sf.acct, onChange: e => setSf(p => ({ ...p, acct: e.target.value })) },
+          h("option", { value: "" }, "Contas"),
+          ...accs.map(a => h("option", { key: a.id, value: a.id }, (a.type === "card" ? "💳 " : "🏦 ") + a.name + (a.inactive ? " (inativa)" : "")))),
+        h("select", { "aria-label": "Categoria", style: { ...selS, ...on(sf.cat) }, value: sf.cat, onChange: e => setSf(p => ({ ...p, cat: e.target.value })) },
+          h("option", { value: "" }, "Categorias"),
+          ...CAT_KEYS.map(c => h("optgroup", { key: c, label: c }, h("option", { value: c }, c + " (todas)"), ...(CAT_TREE[c] || []).map(sc => h("option", { key: sc, value: c + " > " + sc }, sc))))),
+        h("select", { "aria-label": "Período", style: { ...selS, ...on(sf.period !== "all") }, value: sf.period, onChange: e => setSf(p => ({ ...p, period: e.target.value })) },
+          h("option", { value: "all" }, "Todo período"), h("option", { value: "month" }, "Este mês"), h("option", { value: "lastm" }, "Mês passado"), h("option", { value: "3m" }, "Últimos 3 meses"), h("option", { value: "year" }, "Este ano"))
+      ),
+      searchResults.length > 0 && h("div", { style: { display: "flex", gap: 14, fontSize: 12, fontFamily: "'JetBrains Mono',monospace" } },
+        sumOut > 0 && h("span", null, h("span", { style: { color: C.textSec } }, "Saídas: "), h("span", { style: { color: C.red } }, fmt(sumOut))),
+        sumIn > 0 && h("span", null, h("span", { style: { color: C.textSec } }, "Entradas: "), h("span", { style: { color: C.green } }, fmt(sumIn))))
+    );
+  })(), /*#__PURE__*/h("div", {
     style: {
       padding: "0 16px"
     }
-  }, searchQ.length < 2 && /*#__PURE__*/h("p", {
+  }, searchQ.length < 2 && !sfActive && /*#__PURE__*/h("p", {
     style: ST.empty
-  }, "Digite pelo menos 2 caracteres"), searchQ.length >= 2 && searchResults.length === 0 && /*#__PURE__*/h("p", {
+  }, "Digite pelo menos 2 caracteres ou use os filtros"), (searchQ.length >= 2 || sfActive) && searchResults.length === 0 && /*#__PURE__*/h("p", {
     style: ST.empty
   }, "Nenhum resultado"), searchResults.map((t, i) => {
     const acct = accounts.find(a => a.id === t.accountId);
@@ -3326,6 +3424,284 @@ function App() {
       }
     }, isIn ? "+" : "−", fmt(t.amount)));
   })));
+
+  /* ═══ PLANEJAMENTO ═══ */
+  if (view === "planning") {
+    const pBanks = (activeProfile.hasBanks !== false ? bankAccts : []).filter(a => !a.inactive);
+    const pCards = (activeProfile.hasCards !== false ? cardAccts : []).filter(a => !a.inactive);
+    const pIds = [...pBanks, ...pCards].map(a => a.id);
+    const myBudgets = budgets[curProfileId] || {};
+    const setBudget = (cat, val) => setBudgets(p => { const m = { ...(p[curProfileId] || {}) }; if (val > 0) m[cat] = val; else delete m[cat]; return { ...p, [curProfileId]: m }; });
+    const pct = (a, b) => b > 0 ? Math.round(a / b * 100) : 0;
+    const bar = (v, max, col) => h("div", { style: { height: 8, borderRadius: 4, background: C.inputBg, overflow: "hidden" } }, h("div", { style: { height: "100%", width: Math.min(100, max > 0 ? v / max * 100 : 0) + "%", background: col, borderRadius: 4 } }));
+    const tabBtn = (k, label) => h("button", { key: k, style: { ...ST.toggleBtn, flex: 1, padding: "8px 0", ...(planTab === k ? ST.toggleActive : {}) }, onClick: () => setPlanTab(k) }, label);
+    const mono = { fontFamily: "'JetBrains Mono',monospace" };
+    const cardBox = (children, extra) => h("div", { style: { background: C.card, borderRadius: 14, padding: "14px 16px", border: "1px solid " + C.cardBorder, ...(extra || {}) } }, children);
+    const monthNav = h("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "0 16px 12px" } },
+      h("button", { style: ST.navBtn, onClick: () => navMonth(-1) }, h(IcoChevL, null)),
+      h("span", { style: { ...ST.monthLbl, cursor: "pointer" }, onClick: goToday }, MONTHS[month.m], " ", month.y),
+      h("button", { style: ST.navBtn, onClick: () => navMonth(1) }, h(IcoChevR, null)));
+
+    // ---- Orçamento: gasto do mês por categoria (contas pela data, cartões pela fatura)
+    const spentMap = {};
+    pIds.forEach(id => getMonthTxsFor(id, month).forEach(t => {
+      if (t.type !== "expense") return;
+      const c = (t.category || "Outros > Outros").split(" > ")[0];
+      spentMap[c] = (spentMap[c] || 0) + t.amount;
+    }));
+    const budgetView = () => {
+      const withB = Object.keys(myBudgets).filter(c => CAT_TREE[c]).map(c => ({ c, b: myBudgets[c], s: spentMap[c] || 0 })).sort((x, y) => pct(y.s, y.b) - pct(x.s, x.b));
+      const noB = Object.keys(spentMap).filter(c => !myBudgets[c]).map(c => ({ c, s: spentMap[c] })).sort((x, y) => y.s - x.s);
+      const free = CAT_KEYS.filter(c => !myBudgets[c] && !spentMap[c] && c !== "Renda");
+      const totB = withB.reduce((x, i) => x + i.b, 0), totS = withB.reduce((x, i) => x + i.s, 0);
+      const colOf = (s2, b2) => s2 > b2 ? C.red : s2 >= b2 * 0.8 ? C.amber : C.green;
+      return h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+        monthNav,
+        withB.length > 0 && cardBox(h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+          h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13 } }, h("span", { style: { color: C.textSec, fontWeight: 600 } }, "Gasto do mês"), h("span", { style: { ...mono, fontWeight: 700, color: colOf(totS, totB) } }, fmt(totS), h("span", { style: { color: C.textTer, fontWeight: 400 } }, " / ", fmt(totB)))),
+          bar(totS, totB, colOf(totS, totB)),
+          h("div", { style: { fontSize: 11, color: C.textSec } }, totS <= totB ? "Ainda pode gastar " + fmt(totB - totS) + " nas categorias com orçamento" : "Passou " + fmt(totS - totB) + " do total orçado"))),
+        withB.length === 0 && h("p", { style: { fontSize: 13, color: C.textSec, textAlign: "center", padding: "4px 12px" } }, "Defina quanto quer gastar por mês em cada categoria. Toque numa categoria abaixo para começar."),
+        withB.length > 0 && cardBox(h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+          h("div", { style: { fontSize: 12, fontWeight: 700, color: C.textSec, textTransform: "uppercase" } }, "Com orçamento"),
+          ...withB.map(({ c, b: bb, s: ss }) => h("div", { key: c, style: { cursor: "pointer" }, onClick: () => { setBudgetCat(c); setModal("budgetEdit"); } },
+            h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 } },
+              h("span", { style: { color: C.text, fontWeight: 600 } }, c),
+              h("span", { style: { ...mono, color: colOf(ss, bb), fontSize: 12 } }, fmt(ss), h("span", { style: { color: C.textTer } }, " / ", fmt(bb)))),
+            bar(ss, bb, colOf(ss, bb)),
+            h("div", { style: { fontSize: 10, color: ss > bb ? C.red : C.textSec, marginTop: 3 } }, ss > bb ? "Passou " + fmt(ss - bb) + " (" + pct(ss, bb) + "%)" : "Resta " + fmt(bb - ss) + " · " + pct(ss, bb) + "% usado"))))),
+        (noB.length > 0 || free.length > 0) && cardBox(h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+          h("div", { style: { fontSize: 12, fontWeight: 700, color: C.textSec, textTransform: "uppercase", marginBottom: 2 } }, "Sem orçamento"),
+          ...[...noB, ...free.map(c => ({ c, s: 0 }))].map(({ c, s: ss }) => h("div", { key: c, style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, padding: "4px 0", borderBottom: "1px solid " + C.cardBorder } },
+            h("span", { style: { flex: 1, color: C.text } }, c),
+            ss > 0 && h("span", { style: { ...mono, fontSize: 12, color: C.textSec } }, fmt(ss)),
+            h("button", { style: { background: "none", border: "1px solid " + C.blue, color: C.blue, borderRadius: 8, padding: "3px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer" }, onClick: () => { setBudgetCat(c); setModal("budgetEdit"); } }, "Definir")))))
+      );
+    };
+
+    // ---- Previsão: 6 meses a partir do mês atual
+    const forecastView = () => {
+      const now = new Date();
+      const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() + i, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
+      let bal = pBanks.reduce((x, a) => x + getBankPrevFor(a.id, months[0]), 0);
+      const startBal = bal;
+      const rows = months.map(mo => {
+        let inc = 0, out = 0, bankNet = 0, cardDebt = 0, rec = 0, inst = 0;
+        pBanks.forEach(a => getMonthTxsFor(a.id, mo).forEach(t => {
+          const sign = t.type === "income" || t.type === "transfer_in" ? 1 : -1;
+          bankNet += sign * t.amount;
+          if (t.type === "income") inc += t.amount;
+          else if (t.type === "expense") { out += t.amount; if (t.isRecurring) rec += t.amount; if (t.groupId) inst += t.amount; }
+          else if (t.type === "transfer" && !pIds.includes(t.toAccountId)) out += t.amount;
+          else if (t.type === "transfer_in" && !pIds.includes(t.fromAccountId)) inc += t.amount;
+        }));
+        pCards.forEach(a => {
+          const items = getMonthTxsFor(a.id, mo);
+          const fat = items.filter(t => t.type === "expense").reduce((x, t) => x + t.amount, 0) - items.filter(t => t.type === "income").reduce((x, t) => x + t.amount, 0);
+          const pd = items.filter(t => t.type === "transfer_in").reduce((x, t) => x + t.amount, 0);
+          items.forEach(t => { if (t.type === "expense") { if (t.isRecurring) rec += t.amount; if (t.groupId) inst += t.amount; } });
+          out += Math.max(0, fat); cardDebt += Math.max(0, fat - pd);
+          // pagamentos vindos de contas de fora do perfil contam como entrada
+          items.forEach(t => { if (t.type === "transfer_in" && !pIds.includes(t.fromAccountId)) inc += t.amount; });
+        });
+        bal += bankNet - cardDebt;
+        return { mo, inc, out, res: inc - out, bal, rec, inst };
+      });
+      const minRow = rows.reduce((a, r) => r.bal < a.bal ? r : a, rows[0]);
+      const maxAbs = Math.max(...rows.map(r => Math.abs(r.bal)), 1);
+      const ml = mo => MONTHS[mo.m].slice(0, 3) + (mo.y !== now.getFullYear() ? "/" + String(mo.y).slice(2) : "");
+      return h("div", { style: { display: "flex", flexDirection: "column", gap: 12, paddingTop: 4 } },
+        cardBox(h("div", null,
+          h("div", { style: { fontSize: 12, fontWeight: 700, color: C.textSec, textTransform: "uppercase", marginBottom: 4 } }, "Saldo projetado no fim de cada mês"),
+          h("div", { style: { fontSize: 11, color: C.textSec, marginBottom: 12 } }, "Parte do saldo atual das contas (", fmt(startBal), " no início de ", MONTHS[now.getMonth()].toLowerCase(), ") e soma o que já está lançado: recorrentes, parcelas e faturas no mês do vencimento."),
+          h("div", { style: { display: "flex", alignItems: "flex-end", gap: 6, height: 120 } },
+            ...rows.map((r, i) => h("div", { key: i, style: { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%", gap: 3 } },
+              h("span", { style: { fontSize: 8.5, ...mono, color: r.bal < 0 ? C.red : C.textSec, whiteSpace: "nowrap" } }, (Math.abs(r.bal) >= 1000 ? (r.bal / 1000).toFixed(1).replace(".", ",") + "k" : Math.round(r.bal))),
+              h("div", { style: { width: "100%", maxWidth: 34, height: Math.max(3, Math.abs(r.bal) / maxAbs * 86) + "px", background: r.bal < 0 ? C.red : C.green, borderRadius: "4px 4px 0 0", opacity: r === minRow ? 1 : 0.75 } }),
+              h("span", { style: { fontSize: 10, color: C.textSec } }, ml(r.mo))))),
+          minRow && h("div", { style: { fontSize: 12, marginTop: 10, color: minRow.bal < 0 ? C.red : C.text } }, minRow.bal < 0 ? "⚠️ O saldo fica negativo em " : "Mês mais apertado: ", h("b", null, MONTHS[minRow.mo.m].toLowerCase()), " (", fmt(minRow.bal), ")"))),
+        cardBox(h("div", { style: { display: "flex", flexDirection: "column" } },
+          h("div", { style: { display: "grid", gridTemplateColumns: "46px 1fr 1fr 1fr", gap: 6, fontSize: 10, fontWeight: 700, color: C.textSec, textTransform: "uppercase", paddingBottom: 6, borderBottom: "1px solid " + C.cardBorder } },
+            h("span", null, "Mês"), h("span", { style: { textAlign: "right" } }, "Entradas"), h("span", { style: { textAlign: "right" } }, "Saídas"), h("span", { style: { textAlign: "right" } }, "Saldo")),
+          ...rows.map((r, i) => h("div", { key: i, style: { display: "grid", gridTemplateColumns: "46px 1fr 1fr 1fr", gap: 6, fontSize: 11.5, ...mono, padding: "8px 0", borderBottom: i < rows.length - 1 ? "1px solid " + C.cardBorder : "none" } },
+            h("span", { style: { fontFamily: "'DM Sans',sans-serif", fontWeight: 600, color: C.text } }, ml(r.mo)),
+            h("span", { style: { textAlign: "right", color: C.green } }, fmt(r.inc).replace("R$", "").trim()),
+            h("span", { style: { textAlign: "right", color: C.red } }, fmt(r.out).replace("R$", "").trim()),
+            h("span", { style: { textAlign: "right", fontWeight: 700, color: r.bal < 0 ? C.red : C.text } }, fmt(r.bal).replace("R$", "").trim()))),
+          h("div", { style: { fontSize: 10.5, color: C.textTer, marginTop: 8, lineHeight: 1.5 } }, "Dos gastos previstos, ", fmt(rows.reduce((x, r) => x + r.rec, 0)), " são recorrentes e ", fmt(rows.reduce((x, r) => x + r.inst, 0)), " são parcelas, nos 6 meses. Gastos que você ainda não lançou não entram na conta.")))
+      );
+    };
+
+    // ---- Metas de economia
+    const myGoals = goals.filter(g => g.profileId === curProfileId);
+    const goalsView = () => h("div", { style: { display: "flex", flexDirection: "column", gap: 12, paddingTop: 4 } },
+      myGoals.length === 0 && h("p", { style: { fontSize: 13, color: C.textSec, textAlign: "center", padding: "10px 16px" } }, "Crie uma meta, como uma viagem ou uma reserva de emergência, e vá registrando quanto guardou."),
+      ...myGoals.map(g => {
+        const saved = (g.deposits || []).reduce((x, d) => x + d.amount, 0);
+        const left = Math.max(0, g.target - saved);
+        const done = saved >= g.target;
+        let monthly = null, monthsLeft = null;
+        if (g.deadline && !done) {
+          const now = new Date(); const [dy, dm] = g.deadline.split("-").map(Number);
+          monthsLeft = (dy - now.getFullYear()) * 12 + (dm - 1 - now.getMonth()) + 1;
+          if (monthsLeft > 0) monthly = left / monthsLeft;
+        }
+        const col = g.color || C.blue;
+        return cardBox(h("div", { style: { display: "flex", flexDirection: "column", gap: 8 } },
+          h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+            h("span", { style: { width: 10, height: 10, borderRadius: "50%", background: col, flexShrink: 0 } }),
+            h("span", { style: { flex: 1, fontSize: 15, fontWeight: 700, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, g.name),
+            done && h("span", { style: { ...ST.badge, background: C.paidBg, color: C.green } }, "Concluída 🎉"),
+            h("button", { style: ST.sBtn, title: "Editar meta", onClick: () => { setGoalEdit(g); setModal("goalEdit"); } }, h(IcoEdit, null))),
+          h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 13 } },
+            h("span", { style: { ...mono, fontWeight: 700, color: col } }, fmt(saved)),
+            h("span", { style: { ...mono, color: C.textSec } }, "de ", fmt(g.target), " · ", pct(saved, g.target), "%")),
+          bar(saved, g.target, col),
+          h("div", { style: { fontSize: 11, color: C.textSec } },
+            done ? "Meta atingida!" : "Faltam " + fmt(left),
+            g.deadline ? " · até " + MONTHS[+g.deadline.split("-")[1] - 1].toLowerCase().slice(0, 3) + "/" + g.deadline.slice(2, 4) : "",
+            monthly ? " · guarde " + fmt(monthly) + "/mês" : (monthsLeft !== null && monthsLeft <= 0 && !done ? " · prazo vencido" : "")),
+          h("div", { style: { display: "flex", gap: 8 } },
+            h("button", { style: { ...ST.typeBtn, borderColor: C.green, color: C.green, background: C.greenBg }, onClick: () => { setGoalDeposit({ id: g.id, sign: 1 }); setModal("goalDeposit"); } }, "+ Guardar"),
+            saved > 0 && h("button", { style: { ...ST.typeBtn }, onClick: () => { setGoalDeposit({ id: g.id, sign: -1 }); setModal("goalDeposit"); } }, "− Retirar"))
+        ), { borderLeft: "3px solid " + col });
+      }),
+      h("button", { style: { ...ST.submitBtn, background: "none", color: C.blue, border: "1.5px dashed " + C.blue }, onClick: () => { setGoalEdit({}); setModal("goalEdit"); } }, "+ Nova meta")
+    );
+
+    return h("div", { style: { ...ST.app, paddingBottom: 40 }, className: flipClass, onTouchStart: planTab === "budget" ? handleTouchStart : undefined, onTouchEnd: planTab === "budget" ? handleTouchEnd : undefined },
+      h("header", { style: ST.header },
+        h("button", { style: ST.navBtn, onClick: popView }, h(IcoBack, null)),
+        h("h1", { style: { fontSize: 17, fontWeight: 700, color: C.text } }, "Planejamento"),
+        h("div", { style: { width: 28 } })),
+      h("div", { style: { display: "flex", gap: 6, padding: "0 16px 12px" } }, tabBtn("budget", "Orçamento"), tabBtn("forecast", "Previsão"), tabBtn("goals", "Metas")),
+      h("div", { style: { padding: "0 16px" } }, planTab === "budget" ? budgetView() : planTab === "forecast" ? forecastView() : goalsView()),
+      // janelas
+      h(Modal, { open: modal === "budgetEdit" && !!budgetCat, onClose: () => { setModal(null); setBudgetCat(null); }, title: "Orçamento · " + (budgetCat || "") },
+        budgetCat && h(BudgetForm, { key: budgetCat, cat: budgetCat, value: myBudgets[budgetCat] || 0, spent: spentMap[budgetCat] || 0,
+          onSave: v => { setBudget(budgetCat, v); setModal(null); setBudgetCat(null); } })),
+      h(Modal, { open: modal === "goalEdit" && !!goalEdit, onClose: () => { setModal(null); setGoalEdit(null); }, title: goalEdit && goalEdit.id ? "Editar meta" : "Nova meta" },
+        goalEdit && h(GoalForm, { key: goalEdit.id || "new", initial: goalEdit,
+          onSave: d => {
+            if (goalEdit.id) setGoals(p => p.map(g => g.id === goalEdit.id ? { ...g, ...d } : g));
+            else setGoals(p => [...p, { id: uid(), profileId: curProfileId, deposits: [], ...d }]);
+            setModal(null); setGoalEdit(null);
+          },
+          onDelete: goalEdit.id ? () => { if (!confirm("Excluir a meta \"" + goalEdit.name + "\"?")) return; setGoals(p => p.filter(g => g.id !== goalEdit.id)); setModal(null); setGoalEdit(null); } : null })),
+      h(Modal, { open: modal === "goalDeposit" && !!goalDeposit, onClose: () => { setModal(null); setGoalDeposit(null); }, title: goalDeposit && goalDeposit.sign < 0 ? "Retirar da meta" : "Guardar na meta" },
+        goalDeposit && h(GoalDepositForm, { key: goalDeposit.id + goalDeposit.sign, sign: goalDeposit.sign, goal: goals.find(g => g.id === goalDeposit.id),
+          onSave: v => { setGoals(p => p.map(g => g.id === goalDeposit.id ? { ...g, deposits: [...(g.deposits || []), { date: td(), amount: goalDeposit.sign * v }] } : g)); setModal(null); setGoalDeposit(null); } }))
+    );
+  }
+
+  /* ═══ CATEGORIAS ═══ */
+  if (view === "categories") {
+    const tree = CAT_TREE;
+    const PROTECT_CAT = ["Outros", "Finanças"];
+    const isProtectedSub = (c, sc) => sc === "Outros" || (c === "Finanças" && sc === "Transferência");
+    const countOf = (c, sc) => txs.filter(t => sc ? t.category === c + " > " + sc : (t.category || "").split(" > ")[0] === c).length;
+    // troca o nome nas transações (inclusive meses editados de recorrentes) e nos orçamentos
+    const remap = fn => {
+      setTxs(p => p.map(t => {
+        let u = t; const nc = fn(t.category);
+        if (nc !== t.category) u = { ...u, category: nc };
+        if (t.monthOverrides) {
+          let ch = false; const mo = {};
+          Object.entries(t.monthOverrides).forEach(([k, v]) => { if (v && v.category) { const c2 = fn(v.category); if (c2 !== v.category) { ch = true; mo[k] = { ...v, category: c2 }; return; } } mo[k] = v; });
+          if (ch) u = { ...u, monthOverrides: mo };
+        }
+        return u;
+      }));
+    };
+    const saveTree = t => setCategories(JSON.parse(JSON.stringify(t)));
+    const ask = (msg, def) => { const v = prompt(msg, def || ""); return v == null ? null : v.trim().replace(/\s*>\s*/g, " "); };
+    const addCat = () => {
+      const n = ask("Nome da nova categoria:"); if (!n) return;
+      if (tree[n]) { alert("Já existe uma categoria com esse nome."); return; }
+      saveTree({ ...tree, [n]: ["Outros"] });
+    };
+    const renameCat = c => {
+      const n = ask("Novo nome para \"" + c + "\":", c); if (!n || n === c) return;
+      if (tree[n]) { alert("Já existe uma categoria com esse nome."); return; }
+      const nt = {}; Object.keys(tree).forEach(k => { nt[k === c ? n : k] = tree[k]; });
+      saveTree(nt);
+      remap(x => { const [k, sc] = (x || "").split(" > "); return k === c ? n + " > " + sc : x; });
+      setBudgets(p => { const o = {}; Object.entries(p).forEach(([pid, m]) => { const mm = {}; Object.entries(m || {}).forEach(([k, v]) => { mm[k === c ? n : k] = v; }); o[pid] = mm; }); return o; });
+      setCatAction(null); setModal(null);
+    };
+    const deleteCat = c => {
+      const n = countOf(c);
+      if (!confirm("Excluir a categoria \"" + c + "\"?" + (n ? "\n" + n + " transaç" + (n === 1 ? "ão vai" : "ões vão") + " para Outros › Outros." : ""))) return;
+      const nt = { ...tree }; delete nt[c]; saveTree(nt);
+      remap(x => (x || "").split(" > ")[0] === c ? "Outros > Outros" : x);
+      setBudgets(p => { const o = {}; Object.entries(p).forEach(([pid, m]) => { const mm = { ...(m || {}) }; delete mm[c]; o[pid] = mm; }); return o; });
+      setCatAction(null); setModal(null);
+    };
+    const addSub = c => {
+      const n = ask("Nova subcategoria em \"" + c + "\":"); if (!n) return;
+      if (tree[c].includes(n)) { alert("Essa subcategoria já existe."); return; }
+      const subs = tree[c].filter(x => x !== "Outros"); subs.push(n); subs.push("Outros");
+      saveTree({ ...tree, [c]: subs });
+    };
+    const renameSub = (c, sc) => {
+      const n = ask("Novo nome para \"" + sc + "\":", sc); if (!n || n === sc) return;
+      if (tree[c].includes(n)) { alert("Essa subcategoria já existe."); return; }
+      saveTree({ ...tree, [c]: tree[c].map(x => x === sc ? n : x) });
+      remap(x => x === c + " > " + sc ? c + " > " + n : x);
+      setCatAction(null); setModal(null);
+    };
+    const deleteSub = (c, sc) => {
+      const n = countOf(c, sc);
+      if (!confirm("Excluir \"" + sc + "\"?" + (n ? "\n" + n + " transaç" + (n === 1 ? "ão vai" : "ões vão") + " para " + c + " › Outros." : ""))) return;
+      saveTree({ ...tree, [c]: tree[c].filter(x => x !== sc) });
+      remap(x => x === c + " > " + sc ? c + " > Outros" : x);
+      setCatAction(null); setModal(null);
+    };
+    const moveCat = (c, d) => {
+      const keys = Object.keys(tree); const i = keys.indexOf(c); const j = i + d;
+      if (j < 0 || j >= keys.length) return;
+      [keys[i], keys[j]] = [keys[j], keys[i]];
+      const nt = {}; keys.forEach(k => { nt[k] = tree[k]; }); saveTree(nt);
+    };
+    const pill = (c, sc) => h("button", {
+      key: sc,
+      style: { fontSize: 12, padding: "5px 10px", borderRadius: 14, background: C.inputBg, color: C.text, border: "1px solid " + C.cardBorder, cursor: "pointer" },
+      onClick: () => { setCatAction({ cat: c, sub: sc }); setModal("catAction"); }
+    }, sc);
+    const act = (label, color, onClick, disabled) => h("button", { style: { ...ST.scopeBtn, justifyContent: "center", borderColor: disabled ? C.cardBorder : color, color: disabled ? C.textTer : color, opacity: disabled ? 0.6 : 1 }, disabled, onClick }, label);
+    return h("div", { style: { ...ST.app, paddingBottom: 90 } },
+      h("header", { style: ST.header },
+        h("button", { style: ST.navBtn, onClick: popView }, h(IcoBack, null)),
+        h("h1", { style: { fontSize: 17, fontWeight: 700, color: C.text } }, "Categorias"),
+        h("div", { style: { width: 28 } })),
+      h("p", { style: { fontSize: 12, color: C.textSec, padding: "0 16px 10px", lineHeight: 1.5 } }, "Toque numa categoria ou subcategoria para renomear ou excluir. Ao renomear, as transações vão junto com o nome novo."),
+      ...Object.keys(tree).map(c => h("div", { key: c, style: { margin: "0 16px 10px", background: C.card, border: "1px solid " + C.cardBorder, borderRadius: 12, padding: "10px 12px" } },
+        h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8 } },
+          h("button", { style: { background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: 14, fontWeight: 700, color: C.text, display: "flex", alignItems: "center", gap: 6 }, onClick: () => { setCatAction({ cat: c }); setModal("catAction"); } }, c, h("span", { style: { color: C.textTer, display: "flex" } }, h(IcoEdit, null))),
+          h("span", { style: { marginLeft: "auto", fontSize: 10, fontWeight: 700, color: C.textSec, background: C.badgeBg, borderRadius: 10, padding: "2px 7px" } }, tree[c].length),
+          h("button", { title: "Subir", style: { ...ST.sBtn, padding: 2 }, onClick: () => moveCat(c, -1) }, "▲"),
+          h("button", { title: "Descer", style: { ...ST.sBtn, padding: 2 }, onClick: () => moveCat(c, 1) }, "▼")),
+        h("div", { style: { display: "flex", flexWrap: "wrap", gap: 5 } },
+          ...tree[c].map(sc => pill(c, sc)),
+          h("button", { key: "+", style: { fontSize: 12, padding: "5px 10px", borderRadius: 14, background: "transparent", color: C.blue, border: "1.5px dashed " + C.blue, cursor: "pointer", fontWeight: 600 }, onClick: () => addSub(c) }, "+ Sub"))
+      )),
+      h("button", { style: ST.fab, onClick: addCat }, h(IcoPlus, null), " Nova categoria"),
+      h(Modal, { open: modal === "catAction" && !!catAction, onClose: () => { setModal(null); setCatAction(null); }, title: catAction ? (catAction.sub ? catAction.cat + " › " + catAction.sub : catAction.cat) : "" },
+        catAction && (() => {
+          const c = catAction.cat, sc = catAction.sub;
+          const n = countOf(c, sc);
+          const prot = sc ? isProtectedSub(c, sc) : PROTECT_CAT.includes(c);
+          return h("div", { style: { display: "flex", flexDirection: "column", gap: 10 } },
+            h("p", { style: { fontSize: 13, color: C.textSec } }, n, " transaç", n === 1 ? "ão usa" : "ões usam", " esta ", sc ? "subcategoria" : "categoria", "."),
+            h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } },
+              act("Renomear", C.blue, () => sc ? renameSub(c, sc) : renameCat(c), prot),
+              act("Excluir", C.red, () => sc ? deleteSub(c, sc) : deleteCat(c), prot)),
+            !sc && act("+ Nova subcategoria", C.green, () => { addSub(c); }),
+            prot && h("p", { style: { fontSize: 11, color: C.textTer } }, sc === "Outros" ? "\"Outros\" é usada quando uma subcategoria é excluída, por isso não pode ser alterada." : "Esta é usada pelo app (transferências e itens sem categoria), por isso não pode ser renomeada nem excluída.")
+          );
+        })())
+    );
+  }
 
   /* ═══ LISTA DE DESPESAS ═══ */
   if (view === "expenses") {
@@ -3626,6 +4002,17 @@ function App() {
         fCatMap[cat] = (fCatMap[cat] || 0) + t.amount;
       });
       const fCatList = Object.entries(fCatMap).sort((a, b) => b[1] - a[1]);
+      // mesmo cálculo para o mês anterior, para comparar categoria a categoria
+      const fpCatMap = {};
+      fpTxs.filter(t => t.type === "expense" || t.type === "transfer").forEach(t => {
+        const cat = (t.category || "Outros > Outros").split(" > ")[0];
+        fpCatMap[cat] = (fpCatMap[cat] || 0) + t.amount;
+      });
+      const cmpList = [...new Set([...Object.keys(fCatMap), ...Object.keys(fpCatMap)])]
+        .map(c => ({ c, cur: fCatMap[c] || 0, prev: fpCatMap[c] || 0 }))
+        .map(x => ({ ...x, diff: x.cur - x.prev }))
+        .filter(x => Math.round(x.diff * 100) !== 0)
+        .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
       const fCatMax = fCatList.length > 0 ? fCatList[0][1] : 1;
       const fTop5 = [...fTxs].filter(t => t.type === "expense" || t.type === "transfer").sort((a, b) => b.amount - a.amount).slice(0, 5);
       return h("div", { style: { display: "flex", flexDirection: "column", gap: 12, padding: "0 16px" } },
@@ -3743,6 +4130,27 @@ function App() {
           )
         ),
 
+        // Comparar categorias com o mês anterior
+        card("Comparado a " + MONTHS[prevM.m].toLowerCase(), cmpList.length === 0 ? h("p", { style: { color: C.textSec, fontSize: 13 } }, "Sem diferenças entre os dois meses") : h("div", { style: { display: "flex", flexDirection: "column", gap: 0 } },
+          (() => {
+            const up = cmpList.filter(x => x.diff > 0).reduce((s2, x) => s2 + x.diff, 0), down = cmpList.filter(x => x.diff < 0).reduce((s2, x) => s2 - x.diff, 0);
+            return h("div", { style: { display: "flex", gap: 14, fontSize: 12, marginBottom: 8, fontFamily: "'JetBrains Mono',monospace" } },
+              up > 0 && h("span", { style: { color: C.red } }, "↑ ", fmt(up)), down > 0 && h("span", { style: { color: C.green } }, "↓ ", fmt(down)));
+          })(),
+          ...cmpList.map((x, i) => {
+            const isUp = x.diff > 0;
+            const col = isUp ? C.red : C.green;
+            const pc = x.prev > 0 ? Math.round(Math.abs(x.diff) / x.prev * 100) : null;
+            return h("div", { key: x.c, style: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderTop: i ? "1px solid " + C.cardBorder : "none", cursor: "pointer" }, onClick: () => { setDashCatDetail(x.c); setDashSubOpen(null); } },
+              h("span", { style: { width: 26, height: 26, borderRadius: 8, background: isUp ? C.redBg : C.greenBg, color: col, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, flexShrink: 0 } }, isUp ? "↑" : "↓"),
+              h("div", { style: { flex: 1, minWidth: 0 } },
+                h("div", { style: { fontSize: 13, fontWeight: 600, color: C.text } }, x.c),
+                h("div", { style: { fontSize: 11, color: C.textSec, fontFamily: "'JetBrains Mono',monospace" } }, fmt(x.prev), " → ", fmt(x.cur))),
+              h("div", { style: { textAlign: "right", flexShrink: 0 } },
+                h("div", { style: { fontSize: 13, fontWeight: 700, color: col, fontFamily: "'JetBrains Mono',monospace" } }, isUp ? "+" : "−", fmt(Math.abs(x.diff))),
+                h("div", { style: { fontSize: 10, color: C.textSec } }, x.prev === 0 ? "novo" : x.cur === 0 ? "zerou" : (isUp ? "+" : "−") + pc + "%")));
+          }))),
+
         // 3. Top 5
         card("Top 5 Maiores Gastos", fTop5.length === 0 ? h("p", { style: { color: C.textSec, fontSize: 13 } }, "Sem gastos") : h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
           ...fTop5.map((t, i) => h("div", { key: i, style: { display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13 } },
@@ -3839,12 +4247,182 @@ function App() {
     );
   }
 
+  /* Exportar planilha (Excel): transações do período + resumos por categoria e por mês */
+  const loadXLSX = () => new Promise((res, rej) => {
+    if (window.XLSX) return res(window.XLSX);
+    const sc = document.createElement("script");
+    sc.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
+    sc.onload = () => window.XLSX ? res(window.XLSX) : rej(new Error("xlsx"));
+    sc.onerror = () => rej(new Error("offline"));
+    document.head.appendChild(sc);
+  });
+  const exportSheet = async ({ period, scope }) => {
+    const now = new Date();
+    const accs = accounts.filter(a => scope === "all" || a.profileId === curProfileId);
+    const ids = accs.map(a => a.id);
+    const ymOf = d => ({ y: +d.slice(0, 4), m: +d.slice(5, 7) - 1 });
+    let from, to, label;
+    if (period === "month") { from = to = { y: month.y, m: month.m }; label = MONTHS[month.m] + "-" + month.y; }
+    else if (period === "year") { from = { y: now.getFullYear(), m: 0 }; to = { y: now.getFullYear(), m: 11 }; label = String(now.getFullYear()); }
+    else if (period === "lastyear") { from = { y: now.getFullYear() - 1, m: 0 }; to = { y: now.getFullYear() - 1, m: 11 }; label = String(now.getFullYear() - 1); }
+    else {
+      const refs = txs.filter(t => ids.includes(t.accountId)).map(t => t.dueDate || t.date).filter(Boolean).sort();
+      if (!refs.length) { alert("Não há transações para exportar."); return; }
+      from = ymOf(refs[0]); const last = ymOf(refs[refs.length - 1]);
+      to = (last.y * 12 + last.m) > (now.getFullYear() * 12 + now.getMonth()) ? last : { y: now.getFullYear(), m: now.getMonth() };
+      label = "completo";
+    }
+    const typeName = (t, a) => t.type === "income" ? (a.type === "card" ? "Estorno" : "Entrada") : t.type === "expense" ? "Saída" : t.type === "transfer" ? "Transferência enviada" : "Transferência recebida";
+    const rows = [];
+    for (let k = from.y * 12 + from.m; k <= to.y * 12 + to.m; k++) {
+      const mo = { y: Math.floor(k / 12), m: k % 12 };
+      const mk = mo.y + "-" + String(mo.m + 1).padStart(2, "0");
+      accs.forEach(a => getMonthTxsFor(a.id, mo).forEach(t => {
+        const [cat, sub] = (t.category || "Outros > Outros").split(" > ");
+        const sign = t.type === "income" || t.type === "transfer_in" ? 1 : -1;
+        const paid = t._virtual && t.isRecurring ? t._recurPaid : t.paid;
+        rows.push({
+          "Data": t.date.split("-").reverse().join("/"),
+          "Vencimento": t.dueDate ? t.dueDate.split("-").reverse().join("/") : "",
+          "Mês": mk,
+          "Perfil": (profiles.find(p => p.id === a.profileId) || {}).name || "",
+          "Conta": a.name + (a.type === "card" ? " (cartão)" : ""),
+          "Tipo": typeName(t, a),
+          "Descrição": t.description || "",
+          "Categoria": cat || "",
+          "Subcategoria": sub || "",
+          "Valor": Math.round(sign * t.amount * 100) / 100,
+          "Parcela": t.instNum ? t.instNum + "/" + t.instTotal : "",
+          "Recorrente": t.isRecurring ? "Sim" : "Não",
+          "Pago": paid ? "Sim" : "Não",
+          _sort: mk + (t.date || "")
+        });
+      }));
+    }
+    if (!rows.length) { alert("Não há transações nesse período."); return; }
+    rows.sort((a, b) => a._sort.localeCompare(b._sort)); rows.forEach(r => delete r._sort);
+    // resumos (transferências ficam de fora para não contar duas vezes)
+    const catMap = {}, monMap = {};
+    rows.forEach(r => {
+      if (r.Tipo.startsWith("Transferência")) return;
+      const key = r.Categoria + " > " + r.Subcategoria;
+      const kind = r.Valor < 0 ? "Saídas" : "Entradas";
+      catMap[kind + "|" + key] = (catMap[kind + "|" + key] || 0) + Math.abs(r.Valor);
+      monMap[r["Mês"]] = monMap[r["Mês"]] || { e: 0, s: 0 };
+      if (r.Valor < 0) monMap[r["Mês"]].s += -r.Valor; else monMap[r["Mês"]].e += r.Valor;
+    });
+    const catRows = Object.entries(catMap).map(([k, v]) => { const [kind, key] = k.split("|"); const [c, sc] = key.split(" > "); return { "Tipo": kind, "Categoria": c, "Subcategoria": sc, "Total": Math.round(v * 100) / 100 }; })
+      .sort((a, b) => a.Tipo.localeCompare(b.Tipo) || b.Total - a.Total);
+    const monRows = Object.keys(monMap).sort().map(k => ({ "Mês": k, "Entradas": Math.round(monMap[k].e * 100) / 100, "Saídas": Math.round(monMap[k].s * 100) / 100, "Resultado": Math.round((monMap[k].e - monMap[k].s) * 100) / 100 }));
+    let blob, fileName;
+    try {
+      const X = await loadXLSX();
+      const wb = X.utils.book_new();
+      const mk = (data, widths, moneyCols) => {
+        const ws = X.utils.json_to_sheet(data);
+        ws["!cols"] = widths.map(w => ({ wch: w }));
+        const rng = X.utils.decode_range(ws["!ref"]);
+        for (let r = 1; r <= rng.e.r; r++) moneyCols.forEach(c => { const cell = ws[X.utils.encode_cell({ r, c })]; if (cell && typeof cell.v === "number") cell.z = "#,##0.00"; });
+        return ws;
+      };
+      X.utils.book_append_sheet(wb, mk(rows, [11, 11, 8, 12, 18, 20, 30, 18, 20, 12, 8, 10, 6], [9]), "Transações");
+      X.utils.book_append_sheet(wb, mk(catRows, [9, 20, 22, 12], [3]), "Por categoria");
+      X.utils.book_append_sheet(wb, mk(monRows, [9, 12, 12, 12], [1, 2, 3]), "Por mês");
+      const out = X.write(wb, { bookType: "xlsx", type: "array" });
+      blob = new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      fileName = "financas-" + label + ".xlsx";
+    } catch (e) {
+      // sem internet para carregar o gerador de Excel: exporta CSV (abre no Excel também)
+      const cols = Object.keys(rows[0]);
+      const esc = v => { const t = String(v).replace(/"/g, '""'); return /[;"\n]/.test(t) ? '"' + t + '"' : t; };
+      const csv = [cols.join(";"), ...rows.map(r => cols.map(c => c === "Valor" ? String(r[c]).replace(".", ",") : esc(r[c])).join(";"))].join("\r\n");
+      blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+      fileName = "financas-" + label + ".csv";
+    }
+    let shared = false;
+    try {
+      const file = new File([blob], fileName, { type: blob.type });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ title: "Planilha Finanças", files: [file] }); shared = true; }
+    } catch (e) { if (e.name === "AbortError") return; }
+    if (!shared) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+    setModal(null);
+  };
+  const renderExportSheet = () => h(Modal, { open: modal === "exportSheet", onClose: () => setModal(null), title: "Exportar planilha" },
+    modal === "exportSheet" && h(ExportForm, { monthLabel: MONTHS[month.m] + " " + month.y, multiProf: profiles.length > 1, profName: activeProfile?.name, onExport: exportSheet }));
+
+  /* Pagar fatura: cria a transferência da conta escolhida para o cartão */
+  const renderPayBill = () => {
+    if (modal !== "payBill" || !payBill) return null;
+    const card = accounts.find(a => a.id === payBill.cardId);
+    if (!card) return null;
+    return h(Modal, { open: true, onClose: () => { setModal(null); setPayBill(null); }, title: "Pagar fatura" }, h(PayBillForm, {
+      card, mo: payBill.mo, items: getMonthTxsFor(card.id, payBill.mo),
+      banks: accounts.filter(a => a.type === "bank" && !a.inactive).sort((a, b) => (a.profileId === card.profileId ? 0 : 1) - (b.profileId === card.profileId ? 0 : 1)),
+      profiles,
+      onPay: ({ bankId, amount, date, markPaid, due }) => {
+        const mk = payBill.mo.y + "-" + String(payBill.mo.m + 1).padStart(2, "0");
+        addTx({ accountId: bankId, type: "transfer", toAccountId: card.id, date, dueDate: due, description: "Pagamento fatura " + card.name,
+          category: "Finanças > Transferência", amount, installments: 1, isRecurring: false, paid: true });
+        if (markPaid) {
+          const ids = getMonthTxsFor(card.id, payBill.mo).filter(t => t.type === "expense" || t.type === "income");
+          setTxs(p => p.map(x => {
+            const it = ids.find(t => t.id === x.id);
+            if (!it) return x;
+            if (it._virtual && it.isRecurring) { const pm = x.paidMonths ? [...x.paidMonths] : []; if (!pm.includes(mk)) pm.push(mk); return { ...x, paidMonths: pm }; }
+            return { ...x, paid: true };
+          }));
+        }
+        try { localStorage.setItem("financas_last_pay_bank", bankId); } catch {}
+        setModal(null); setPayBill(null);
+      }
+    }));
+  };
+
   /* ═══ HOME ═══ */
   const showBanks = activeProfile.hasBanks !== false;
   const showCards = activeProfile.hasCards !== false;
   const homeBanks = showBanks ? bankAccts.filter(a => !a.inactive) : [];
   const homeCards = showCards ? cardAccts.filter(a => !a.inactive) : [];
   const homeInactive = [...(showBanks ? bankAccts : []), ...(showCards ? cardAccts : [])].filter(a => a.inactive);
+  /* Pendências: contas a pagar atrasadas e dos próximos 7 dias (despesas da conta e faturas de cartão) */
+  const computePending = () => {
+    const now = new Date();
+    const today = td();
+    const lim = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+    const limKey = lim.getFullYear() + "-" + String(lim.getMonth() + 1).padStart(2, "0") + "-" + String(lim.getDate()).padStart(2, "0");
+    const prev = { y: now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear(), m: (now.getMonth() + 11) % 12 };
+    const cur = { y: now.getFullYear(), m: now.getMonth() };
+    const nxt = { y: now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear(), m: (now.getMonth() + 1) % 12 };
+    const mk = mo => mo.y + "-" + String(mo.m + 1).padStart(2, "0");
+    const out = [];
+    homeBanks.forEach(a => [prev, cur, nxt].forEach(mo => {
+      getMonthTxsFor(a.id, mo).forEach(t => {
+        if (t.type !== "expense" && t.type !== "transfer") return;
+        const paid = t._virtual && t.isRecurring ? t._recurPaid : t.paid;
+        if (paid || t.date > limKey) return;
+        out.push({ kind: "tx", key: t.id + mk(mo), t, acct: a, due: t.date, amount: t.amount, label: t.description, mk: mk(mo) });
+      });
+    }));
+    homeCards.forEach(a => [prev, cur, nxt].forEach(mo => {
+      const items = getMonthTxsFor(a.id, mo);
+      if (!items.length) return;
+      const fat = items.filter(t => t.type === "expense" || t.type === "transfer").reduce((x, t) => x + t.amount, 0) - items.filter(t => t.type === "income").reduce((x, t) => x + t.amount, 0);
+      const pd = items.filter(t => t.type === "transfer_in").reduce((x, t) => x + t.amount, 0);
+      const rest = Math.round((fat - pd) * 100) / 100;
+      const allPaid = items.filter(t => t.type === "expense").every(t => t._virtual && t.isRecurring ? t._recurPaid : t.paid);
+      if (rest <= 0 || allPaid) return;
+      const due = a.dueDay ? withDay(mk(mo) + "-01", a.dueDay) : (items.map(t => t.dueDate || t.date).sort().pop());
+      if (due > limKey) return;
+      out.push({ kind: "bill", key: a.id + mk(mo), acct: a, due, amount: rest, label: "Fatura " + a.name, mo });
+    }));
+    out.sort((x, y) => x.due.localeCompare(y.due) || y.amount - x.amount);
+    return { items: out, today, late: out.filter(x => x.due < today).length };
+  };
+  const pending = view === "home" ? computePending() : { items: [], late: 0, today: td() };
   if (view === "home") return /*#__PURE__*/h("div", {
     style: ST.app,
     className: flipClass,
@@ -3895,6 +4473,10 @@ function App() {
     title: "Lista de despesas",
     onClick: () => pushView("expenses")
   }, "\uD83D\uDCCB"), /*#__PURE__*/h("button", {
+    style: {...ST.navBtn, fontSize: 16},
+    title: "Planejamento",
+    onClick: () => pushView("planning")
+  }, "\uD83C\uDFAF"), /*#__PURE__*/h("button", {
     style: ST.navBtn,
     onClick: () => navMonth(-1)
   }, /*#__PURE__*/h(IcoChevL, null)), /*#__PURE__*/h("span", {
@@ -3962,8 +4544,10 @@ function App() {
         return [
           hr("h1"),
           row(h(IcoEdit, null), "Editar perfil", C.blue, () => { setModal("editProfile"); setProfMenuOpen(false); }),
+          row("\uD83C\uDFF7\uFE0F", "Categorias", null, () => { setProfMenuOpen(false); pushView("categories"); }),
           row(h(IcoTrash, null), "Excluir perfil", C.red, () => deleteProfile(curProfileId)),
           hr("h2"),
+          row("\uD83D\uDCC4", "Exportar planilha", null, () => { setProfMenuOpen(false); setModal("exportSheet"); }),
           row("\uD83D\uDD12", "Exportar backup", null, exportData),
           row("\uD83D\uDD11", "Importar backup", null, () => { importRef.current?.click(); setProfMenuOpen(false); }),
           ...(hasPin() ? [
@@ -4220,7 +4804,46 @@ function App() {
         color: C.textSec
       }
     }, mT.length, " transa\xE7", mT.length === 1 ? "\xE3o" : "\xF5es")));
-  })), homeInactive.length > 0 && h("div", { style: ST.sec },
+  })), !pendDismissed && pending.items.length > 0 && modal !== "pending" && h("button", {
+    title: "Contas a vencer",
+    style: { position: "fixed", right: 18, bottom: 22, width: 54, height: 54, borderRadius: "50%", border: "none", cursor: "pointer", zIndex: 20,
+      background: pending.late ? C.red : C.amber, color: "#fff", boxShadow: "0 4px 14px rgba(0,0,0,0.25)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1 },
+    onClick: () => setModal("pending")
+  }, h("span", { style: { fontSize: 18, fontWeight: 800 } }, pending.items.length), h("span", { style: { fontSize: 8, fontWeight: 700, marginTop: 2, textTransform: "uppercase" } }, pending.late ? "atraso" : "a pagar")),
+  h(Modal, {
+    open: modal === "pending",
+    onClose: () => { setModal(null); setPendDismissed(true); },
+    title: "Contas a pagar"
+  }, (() => {
+    const groups = [["Atrasadas", x => x.due < pending.today, C.red], ["Hoje", x => x.due === pending.today, C.amber], ["Próximos 7 dias", x => x.due > pending.today, C.textSec]];
+    const fd = d => d.split("-").reverse().slice(0, 2).join("/");
+    return h("div", { style: { display: "flex", flexDirection: "column", gap: 4 } },
+      pending.items.length === 0 && h("p", { style: ST.empty }, "Nada pendente \uD83C\uDF89"),
+      ...groups.map(([title, f, col]) => {
+        const list = pending.items.filter(f);
+        if (!list.length) return null;
+        return h("div", { key: title },
+          h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 11, fontWeight: 700, color: col, textTransform: "uppercase", padding: "8px 2px 4px", borderBottom: "1px solid " + C.cardBorder, marginBottom: 4 } },
+            h("span", null, title, " (", list.length, ")"), h("span", { style: { fontFamily: "'JetBrains Mono',monospace" } }, fmt(list.reduce((x, i) => x + i.amount, 0)))),
+          ...list.map(it => h("div", { key: it.key, style: { ...ST.txItem, boxShadow: "none", border: "1px solid " + C.cardBorder } },
+            it.kind === "tx" ? h("button", {
+              title: "Marcar como paga",
+              style: { width: 22, height: 22, borderRadius: 6, border: "2px solid " + C.checkBrd, background: "transparent", cursor: "pointer", flexShrink: 0, padding: 0 },
+              onClick: () => { if (it.t._virtual && it.t.isRecurring) toggleRecurPaid(it.t.id, it.mk); else togglePaid(it.t.id); }
+            }) : h("span", { style: { width: 22, display: "flex", justifyContent: "center", flexShrink: 0, color: it.acct.color } }, h(IcoCard, null)),
+            h("div", { style: { width: 4, alignSelf: "stretch", borderRadius: 2, background: it.acct.color, flexShrink: 0 } }),
+            h("div", { style: { flex: 1, minWidth: 0, cursor: "pointer" }, onClick: () => { setModal(null); setPendDismissed(true); setSelAcctId(it.acct.id); if (it.kind === "bill") setMonth(it.mo); else { setMonth({ y: +it.mk.slice(0, 4), m: +it.mk.slice(5, 7) - 1 }); setFocusTx(it.t.id); } pushView("detail"); } },
+              h("div", { style: { fontSize: 13, fontWeight: 600, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, it.label),
+              h("div", { style: { fontSize: 10, color: C.textSec, marginTop: 2 } }, "Vence ", fd(it.due), " · ", it.acct.name)),
+            h("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 } },
+              h("span", { style: { fontSize: 13, fontWeight: 700, fontFamily: "'JetBrains Mono',monospace", color: col === C.textSec ? C.text : col } }, fmt(it.amount)),
+              it.kind === "bill" && h("button", { style: { background: C.green, color: "#fff", border: "none", borderRadius: 6, padding: "3px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }, onClick: () => { setPayBill({ cardId: it.acct.id, mo: it.mo }); setModal("payBill"); } }, "Pagar"))
+          ))
+        );
+      }),
+      h("p", { style: { fontSize: 11, color: C.textTer, marginTop: 8, textAlign: "center" } }, "Ao fechar, o aviso some até a próxima vez que você abrir o app.")
+    );
+  })()), renderPayBill(), renderExportSheet(), homeInactive.length > 0 && h("div", { style: ST.sec },
     h("button", {
       style: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "10px 4px", background: "none", border: "none", borderTop: "1px solid " + C.cardBorder, cursor: "pointer", color: C.textSec, fontSize: 13, fontWeight: 600 },
       onClick: () => setHomeInactOpen(o => !o)
@@ -4430,7 +5053,9 @@ function App() {
     label: "Restante",
     value: fmt(Math.max(0, cFatura - cPd)),
     color: Math.round((cFatura - cPd) * 100) > 0 ? C.red : C.green
-  }))), isBank && prevBal !== 0 && /*#__PURE__*/h("div", {
+  }))), !isBank && curAcct?.dueDay > 0 && h("div", {
+    style: { fontSize: 12, color: C.textSec, padding: "0 20px 10px" }
+  }, curAcct.closingDay ? "Fecha dia " + curAcct.closingDay + " · " : "", "Vence dia ", curAcct.dueDay), isBank && prevBal !== 0 && /*#__PURE__*/h("div", {
     style: {
       fontSize: 12,
       color: C.textSec,
@@ -4442,9 +5067,13 @@ function App() {
       if (t._virtual && t.isRecurring) return t._recurPaid;
       return t.paid;
     });
+    const restante = Math.round((cFatura - cPd) * 100) / 100;
     return /*#__PURE__*/h("div", {
-      style: { padding: "0 16px 8px", display: "flex", justifyContent: "flex-end" }
-    }, /*#__PURE__*/h("button", {
+      style: { padding: "0 16px 8px", display: "flex", justifyContent: "flex-end", gap: 8 }
+    }, restante > 0 && h("button", {
+      style: { background: C.green, border: "none", borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, color: "#fff", cursor: "pointer", marginRight: "auto" },
+      onClick: () => { setPayBill({ cardId: selAcctId, mo: { y: month.y, m: month.m } }); setModal("payBill"); }
+    }, "\uD83D\uDCB3 Pagar fatura"), /*#__PURE__*/h("button", {
       style: { background: "none", border: "1px solid " + C.cardBorder, borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 600, color: allPaid ? C.amber : C.green, cursor: "pointer" },
       onClick: () => {
         const scrollY = window.scrollY;
@@ -4653,21 +5282,22 @@ function App() {
     style: ST.fab,
     onClick: () => setModal("addTx")
   }, /*#__PURE__*/h(IcoPlus, null), " Nova Transa\xE7\xE3o"), /*#__PURE__*/h(Modal, {
-    open: modal === "addTx" || modal === "editTx",
+    open: modal === "addTx" || modal === "editTx" || modal === "dupTx",
     onClose: () => {
       setModal(null);
       setEditItem(null);
     },
-    title: modal === "editTx" ? "Editar Transação" : "Nova Transação"
+    title: modal === "editTx" ? "Editar Transação" : modal === "dupTx" ? "Duplicar Transação" : "Nova Transação"
   }, /*#__PURE__*/h(TxForm, {
     key: modal + "-" + (editItem?.id || "new") + "-" + (editItem?._editScope || ""),
-    initial: editItem,
+    initial: modal === "dupTx" ? null : editItem,
+    template: modal === "dupTx" ? editItem : null,
     account: curAcct,
     allAccounts: accounts,
     profiles: profiles,
     descriptions: allDescriptions,
     descCatMap: descCatMap,
-    onSubmit: d => editItem ? updateTx(editItem.id, d, editItem._editScope) : addTx(d)
+    onSubmit: d => modal === "dupTx" ? (addTx(d), setEditItem(null)) : editItem ? updateTx(editItem.id, d, editItem._editScope) : addTx(d)
   })), /*#__PURE__*/h(Modal, {
     open: modal === "txDetail",
     onClose: () => {
@@ -4779,11 +5409,15 @@ function App() {
       }
     }, "Pendente"))), /*#__PURE__*/h("div", {
       style: {
-        display: "flex",
+        display: "grid",
+        gridTemplateColumns: "1fr 1fr",
         gap: 8,
         marginTop: 4
       }
-    }, allMoveTargets.length > 0 && /*#__PURE__*/h("button", {
+    }, ei.type !== "transfer_in" && h("button", {
+      style: { ...ST.scopeBtn, justifyContent: "center", borderColor: C.green },
+      onClick: () => setModal("dupTx")
+    }, h("svg", { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" }, h("rect", { x: 9, y: 9, width: 13, height: 13, rx: 2 }), h("path", { d: "M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" })), " Duplicar"), allMoveTargets.length > 0 && /*#__PURE__*/h("button", {
       style: {
         ...ST.scopeBtn,
         flex: 1,
@@ -4820,7 +5454,7 @@ function App() {
         }
       }
     }, /*#__PURE__*/h(IcoTrash, null), " Excluir")));
-  })()), /*#__PURE__*/h(Modal, {
+  })()), renderPayBill(), /*#__PURE__*/h(Modal, {
     open: modal === "switchAcct",
     onClose: () => setModal(null),
     title: "Trocar " + (isBank ? "Conta" : "Cartão")
@@ -5281,6 +5915,98 @@ function App() {
 }
 
 /* Forms */
+function ExportForm({ monthLabel, multiProf, profName, onExport }) {
+  const [period, setPeriod] = useState("month");
+  const [scope, setScope] = useState("profile");
+  const [busy, setBusy] = useState(false);
+  const opt = (cur, set, v, label) => h("button", { key: v, type: "button", style: { ...ST.typeBtn, fontSize: 12, ...(cur === v ? { borderColor: C.blue, color: C.blue, background: C.purpleBg } : {}) }, onClick: () => set(v) }, label);
+  const y = new Date().getFullYear();
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 14 } },
+    h(Field, { label: "Período" }, h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 } },
+      opt(period, setPeriod, "month", monthLabel), opt(period, setPeriod, "year", "Ano de " + y), opt(period, setPeriod, "lastyear", "Ano de " + (y - 1)), opt(period, setPeriod, "all", "Tudo"))),
+    multiProf && h(Field, { label: "Contas" }, h("div", { style: { display: "flex", gap: 6 } }, opt(scope, setScope, "profile", "Só " + profName), opt(scope, setScope, "all", "Todos os perfis"))),
+    h("p", { style: { fontSize: 12, color: C.textSec, lineHeight: 1.5 } }, "A planilha tem 3 abas: todas as transações (com recorrentes e parcelas de cada mês), o total por categoria e o resumo por mês. Cartões entram pelo mês da fatura."),
+    h("button", { style: { ...ST.submitBtn, opacity: busy ? 0.6 : 1 }, disabled: busy, onClick: async () => { setBusy(true); try { await onExport({ period, scope }); } finally { setBusy(false); } } }, busy ? "Gerando…" : "Exportar")
+  );
+}
+function BudgetForm({ cat, value, spent, onSave }) {
+  const [v, setV] = useState(value ? String(value) : "");
+  const val = parseFloat(v) || 0;
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+    h("p", { style: { fontSize: 13, color: C.textSec } }, "Quanto você quer gastar por mês em ", h("b", { style: { color: C.text } }, cat), "? Neste mês já foram ", fmt(spent), "."),
+    h(Field, { label: "Limite mensal (R$)" }, h(MoneyInput, { style: ST.input, value: v, onChange: setV })),
+    h("button", { style: ST.submitBtn, onClick: () => onSave(val) }, val > 0 ? "Salvar orçamento" : "Salvar sem orçamento"),
+    value > 0 && h("button", { style: { ...ST.submitBtn, background: "none", color: C.red, border: "1px solid " + C.red, marginTop: 0 }, onClick: () => onSave(0) }, "Remover orçamento")
+  );
+}
+function GoalForm({ initial, onSave, onDelete }) {
+  const [name, setName] = useState(initial.name || "");
+  const [target, setTarget] = useState(initial.target ? String(initial.target) : "");
+  const [deadline, setDeadline] = useState(initial.deadline || "");
+  const [color, setColor] = useState(initial.color || ACCT_COLORS[0]);
+  const [tried, setTried] = useState(false);
+  const tv = parseFloat(target) || 0;
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+    h(Field, { label: "Nome da meta", error: tried && !name.trim() ? "Digite um nome" : null }, h("input", { style: ST.input, placeholder: "Ex: Viagem de férias", value: name, onChange: e => setName(e.target.value) })),
+    h("div", { style: { display: "flex", gap: 10 } },
+      h("div", { style: { flex: 1 } }, h(Field, { label: "Valor da meta (R$)", error: tried && tv <= 0 ? "Informe o valor" : null }, h(MoneyInput, { style: ST.input, value: target, onChange: setTarget }))),
+      h("div", { style: { flex: 1 } }, h(Field, { label: "Prazo (opcional)" }, h("input", { type: "month", style: ST.input, value: deadline, onChange: e => setDeadline(e.target.value) })))),
+    h(Field, { label: "Cor" }, h(ColorPicker, { value: color, onChange: setColor })),
+    h("button", { style: ST.submitBtn, onClick: () => { setTried(true); if (!name.trim() || tv <= 0) return; onSave({ name: name.trim(), target: tv, deadline, color }); } }, initial.id ? "Salvar meta" : "Criar meta"),
+    onDelete && h("button", { style: { ...ST.submitBtn, background: "none", color: C.red, border: "1px solid " + C.red, marginTop: 0 }, onClick: onDelete }, "Excluir meta")
+  );
+}
+function GoalDepositForm({ goal, sign, onSave }) {
+  const [v, setV] = useState("");
+  const val = parseFloat(v) || 0;
+  const saved = (goal?.deposits || []).reduce((x, d) => x + d.amount, 0);
+  const hist = [...(goal?.deposits || [])].reverse().slice(0, 5);
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+    h("p", { style: { fontSize: 13, color: C.textSec } }, h("b", { style: { color: C.text } }, goal?.name), " · guardado até agora: ", fmt(saved)),
+    h(Field, { label: sign < 0 ? "Valor a retirar (R$)" : "Valor guardado (R$)" }, h(MoneyInput, { style: ST.input, value: v, onChange: setV })),
+    sign < 0 && val > saved && h("span", { style: { fontSize: 11, color: C.red, marginTop: -6 } }, "Maior que o valor guardado."),
+    h("button", { style: { ...ST.submitBtn, ...(sign < 0 ? {} : { background: "linear-gradient(135deg,#16a34a,#15803d)" }) }, disabled: val <= 0 || (sign < 0 && val > saved), onClick: () => onSave(val) }, sign < 0 ? "Retirar " : "Guardar ", fmt(val)),
+    hist.length > 0 && h("div", { style: { fontSize: 12, color: C.textSec } },
+      h("div", { style: { fontWeight: 700, textTransform: "uppercase", fontSize: 10, marginBottom: 4 } }, "Últimos registros"),
+      ...hist.map((d, i) => h("div", { key: i, style: { display: "flex", justifyContent: "space-between", padding: "3px 0" } }, h("span", null, d.date.split("-").reverse().join("/")), h("span", { style: { fontFamily: "'JetBrains Mono',monospace", color: d.amount < 0 ? C.red : C.green } }, (d.amount < 0 ? "−" : "+") + fmt(Math.abs(d.amount))))))
+  );
+}
+function PayBillForm({ card, mo, items, banks, profiles, onPay }) {
+  const mk = mo.y + "-" + String(mo.m + 1).padStart(2, "0");
+  const fat = items.filter(t => t.type === "expense" || t.type === "transfer").reduce((s, t) => s + t.amount, 0) - items.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0);
+  const pd = items.filter(t => t.type === "transfer_in").reduce((s, t) => s + t.amount, 0);
+  const rest = Math.max(0, Math.round((fat - pd) * 100) / 100);
+  const due = card.dueDay ? withDay(mk + "-01", card.dueDay) : (items.map(t => t.dueDate || t.date).sort().pop() || mk + "-01");
+  const lastBank = (() => { try { return localStorage.getItem("financas_last_pay_bank"); } catch { return null; } })();
+  const [bankId, setBankId] = useState(banks.some(b => b.id === lastBank) ? lastBank : (banks[0]?.id || ""));
+  const [amount, setAmount] = useState(String(rest));
+  const [date, setDate] = useState(td());
+  const [markPaid, setMarkPaid] = useState(true);
+  const [tried, setTried] = useState(false);
+  const pn = a => (profiles.find(p => p.id === a.profileId) || {}).name || "";
+  const val = parseFloat(amount) || 0;
+  return h("div", { style: { display: "flex", flexDirection: "column", gap: 12 } },
+    h("div", { style: { background: C.inputBg, borderRadius: 10, padding: "10px 12px", fontSize: 13, color: C.textSec, display: "flex", flexDirection: "column", gap: 4 } },
+      h("div", { style: { display: "flex", justifyContent: "space-between" } }, h("span", null, "💳 ", h("b", { style: { color: C.text } }, card.name), " · fatura de ", MONTHS[mo.m].toLowerCase()), h("span", null, "vence ", due.split("-").reverse().slice(0, 2).join("/"))),
+      h("div", { style: { display: "flex", justifyContent: "space-between" } }, h("span", null, "Total da fatura"), h("span", { style: { fontFamily: "'JetBrains Mono',monospace" } }, fmt(fat))),
+      pd > 0 && h("div", { style: { display: "flex", justifyContent: "space-between" } }, h("span", null, "Já pago"), h("span", { style: { fontFamily: "'JetBrains Mono',monospace", color: C.green } }, fmt(pd))),
+      h("div", { style: { display: "flex", justifyContent: "space-between", fontWeight: 700, color: C.text } }, h("span", null, "Restante"), h("span", { style: { fontFamily: "'JetBrains Mono',monospace", color: C.red } }, fmt(rest)))
+    ),
+    h(Field, { label: "Pagar com a conta", error: tried && !bankId ? "Escolha a conta" : null },
+      banks.length === 0 ? h("p", { style: { fontSize: 13, color: C.red } }, "Cadastre uma conta bancária ativa para pagar a fatura.") :
+      h("select", { style: ST.input, value: bankId, onChange: e => setBankId(e.target.value) },
+        banks.map(b => h("option", { key: b.id, value: b.id }, b.name, b.profileId !== card.profileId ? " (" + pn(b) + ")" : "")))),
+    h("div", { style: { display: "flex", gap: 10 } },
+      h("div", { style: { flex: 1 } }, h(Field, { label: "Valor (R$)", error: tried && val <= 0 ? "Informe o valor" : null }, h(MoneyInput, { style: ST.input, value: amount, onChange: setAmount }))),
+      h("div", { style: { flex: 1 } }, h(Field, { label: "Data do pagamento" }, h(DateInput, { style: ST.input, value: date, onChange: setDate })))
+    ),
+    val > 0 && val < rest && h("span", { style: { fontSize: 11, color: C.amber, marginTop: -6 } }, "Pagamento parcial: ficam ", fmt(rest - val), " em aberto."),
+    h("label", { style: { display: "flex", alignItems: "center", gap: 8, color: C.text, fontSize: 13, cursor: "pointer" } },
+      h("input", { type: "checkbox", checked: markPaid, onChange: e => setMarkPaid(e.target.checked), style: { width: 18, height: 18, accentColor: C.green } }),
+      "Marcar as compras desta fatura como pagas"),
+    h("button", { style: { ...ST.submitBtn, background: "linear-gradient(135deg,#16a34a,#15803d)" }, onClick: () => { setTried(true); if (!bankId || val <= 0) return; onPay({ bankId, amount: val, date, markPaid, due }); } }, "Pagar ", fmt(val))
+  );
+}
 /* Seletor de cores em grade (perfis, contas e cartões) */
 function ColorPicker({ value, onChange, usedColors }) {
   const list = ACCT_COLORS.includes(value) || !value ? ACCT_COLORS : [value, ...ACCT_COLORS];
@@ -5373,12 +6099,13 @@ function AcctForm({
   const avail = ACCT_COLORS.filter(c => !usedColors.includes(c));
   const [color, setColor] = useState(initial?.color || avail[0] || ACCT_COLORS[0]);
   const [dueDay, setDueDay] = useState(initial?.dueDay || "");
+  const [closingDay, setClosingDay] = useState(initial?.closingDay || "");
   const [inactive, setInactive] = useState(!!initial?.inactive);
   const [tried, setTried] = useState(false);
   const handleSubmit = () => {
     setTried(true);
     if (!name.trim()) return;
-    onSubmit({name: name.trim(), color, type, inactive, ...(type === "card" ? {dueDay: parseInt(dueDay) || 0} : {})});
+    onSubmit({name: name.trim(), color, type, inactive, ...(type === "card" ? {dueDay: parseInt(dueDay) || 0, closingDay: parseInt(closingDay) || 0} : {})});
   };
   return /*#__PURE__*/h("div", {
     style: {display: "flex", flexDirection: "column", gap: 14}
@@ -5392,15 +6119,19 @@ function AcctForm({
     value: name,
     onChange: e => setName(e.target.value),
     autoFocus: true
-  })), type === "card" && /*#__PURE__*/h(Field, {
-    label: "Dia de vencimento da fatura"
-  }, /*#__PURE__*/h("input", {
-    type: "number", min: "1", max: "31",
-    style: ST.input,
-    placeholder: "Ex: 15",
-    value: dueDay,
-    onChange: e => setDueDay(e.target.value)
-  })), /*#__PURE__*/h(Field, {
+  })), type === "card" && h("div", { style: { display: "flex", gap: 10 } },
+    h("div", { style: { flex: 1 } }, h(Field, { label: "Dia de fechamento" }, h("input", {
+      type: "number", min: "1", max: "31", inputMode: "numeric",
+      style: ST.input, placeholder: "Ex: 8", value: closingDay,
+      onChange: e => setClosingDay(e.target.value)
+    }))),
+    h("div", { style: { flex: 1 } }, h(Field, { label: "Dia de vencimento" }, h("input", {
+      type: "number", min: "1", max: "31", inputMode: "numeric",
+      style: ST.input, placeholder: "Ex: 15", value: dueDay,
+      onChange: e => setDueDay(e.target.value)
+    })))
+  ), type === "card" && h("span", { style: { fontSize: 11, color: C.textSec, marginTop: -6, lineHeight: 1.4 } },
+    "Compras feitas até o dia do fechamento entram na fatura do mês; depois dele, vão para a fatura seguinte."), /*#__PURE__*/h(Field, {
     label: "Cor"
   }, h(ColorPicker, { value: color, onChange: setColor, usedColors })), initial && h(Field, {
     label: "Situação"
@@ -5415,6 +6146,7 @@ function AcctForm({
 }
 function TxForm({
   initial,
+  template,
   account,
   allAccounts,
   profiles,
@@ -5423,27 +6155,34 @@ function TxForm({
   onSubmit
 }) {
   const isBank = account?.type === "bank";
-  const getNextDueDate = () => {
-    if (!account || account.type !== "card" || !account.dueDay) return "";
-    const today = new Date();
-    const day = account.dueDay;
-    let m = today.getMonth(),
-      y = today.getFullYear();
-    // Next due date: if today's day is past the due day, use next month
-    if (today.getDate() > day) {
-      m++;
-      if (m > 11) {
-        m = 0;
-        y++;
-      }
-    }
-    return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+  const getNextDueDate = (dateStr, acct) => {
+    const a = acct || account;
+    if (!a || a.type !== "card" || !a.dueDay) return "";
+    return cardDueFor(dateStr || td(), a);
   };
+  const [dueTouched, setDueTouched] = useState(false);
   const [form, setForm] = useState(() => {
     if (initial) return {
       ...initial,
       amount: String(initial.amount)
     };
+    if (template) {
+      // duplicar: mesma descrição, valor, categoria e contas; data de hoje, sem parcelas nem recorrência
+      const a = allAccounts.find(x => x.id === template.accountId) || account;
+      return {
+        accountId: template.accountId || account?.id || "",
+        date: td(),
+        description: template.description || "",
+        category: template.category || "Outros > Outros",
+        amount: String(template.amount || ""),
+        type: template.type === "transfer_in" ? "expense" : template.type,
+        toAccountId: template.toAccountId || "",
+        dueDate: getNextDueDate(td(), a),
+        installments: 1,
+        isRecurring: false,
+        paid: false
+      };
+    }
     return {
       accountId: account?.id || "",
       date: td(),
@@ -5609,7 +6348,10 @@ function TxForm({
   }, /*#__PURE__*/h("select", {
     style: ST.input,
     value: form.accountId,
-    onChange: e => set("accountId", e.target.value)
+    onChange: e => {
+      set("accountId", e.target.value);
+      if (!initial && !isBank && !dueTouched) { const a = allAccounts.find(x => x.id === e.target.value); const nd = getNextDueDate(form.date, a); if (nd) set("dueDate", nd); }
+    }
   }, (() => {
     const list = sortedAll.filter(a => isBank ? a.type === "bank" : a.type === "card");
     const grouped = {};
@@ -5620,7 +6362,11 @@ function TxForm({
   }, /*#__PURE__*/h(DateInput, {
     style: ST.input,
     value: form.date,
-    onChange: v => set("date", v)
+    onChange: v => {
+      set("date", v);
+      // compra no cartão: recalcula a fatura pela data, se o vencimento não foi mudado à mão
+      if (!initial && !isBank && !dueTouched) { const a = allAccounts.find(x => x.id === form.accountId); const nd = getNextDueDate(v, a); if (nd) set("dueDate", nd); }
+    }
   })), /*#__PURE__*/h(Field, {
     label: "Descri\xE7\xE3o",
     error: errs.description
@@ -5655,8 +6401,11 @@ function TxForm({
     style: ST.input,
     className: errs.dueDate ? "field-error" : "",
     value: form.dueDate,
-    onChange: v => set("dueDate", v)
-  })), !initial && /*#__PURE__*/h("div", {
+    onChange: v => { set("dueDate", v); setDueTouched(true); }
+  }), (() => {
+    const a = allAccounts.find(x => x.id === form.accountId) || account;
+    return a && a.closingDay && a.dueDay ? h("span", { style: { fontSize: 11, color: C.textSec } }, "Fecha dia ", a.closingDay, ", vence dia ", a.dueDay, " · calculado pela data da compra") : null;
+  })()), !initial && /*#__PURE__*/h("div", {
     style: {
       display: "flex",
       gap: 12,
